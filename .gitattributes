@@ -1,0 +1,13 @@
+# El repositorio vive en /mnt/c: lo edita Unity y VS Code desde Windows, y git
+# y Python desde WSL. Sin esto, cada herramienta reescribe los finales de linea
+# de la otra y el historial se llena de diffs falsos.
+* text=auto eol=lf
+
+# Binarios de Unity: nunca normalizar.
+*.unity    -text
+*.prefab   -text
+*.asset    -text
+*.png      binary
+*.jpg      binary
+*.fbx      binary
+*.ipa      binary
