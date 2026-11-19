@@ -1,0 +1,225 @@
+using System;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.XR.ARFoundation;
+using UnityEngine.XR.ARSubsystems;
+
+namespace PuenteLidar
+{
+    /// <summary>
+    /// Une las tres piezas: lee profundidad del LiDAR por AR Foundation,
+    /// la reduce con DepthZones y la envía por UDP.
+    ///
+    /// Colocar en el mismo objeto que la AR Camera, o asignar el
+    /// AROcclusionManager a mano en el inspector.
+    /// </summary>
+    public sealed class LidarBridge : MonoBehaviour
+    {
+        [Header("AR")]
+        [SerializeField] AROcclusionManager _occlusion;
+        [SerializeField] ARSession _session;
+
+        [Header("Reducción")]
+        [SerializeField] ZoneGridConfig _grid = ZoneGridConfig.Default;
+
+        [Header("Envío")]
+        [Tooltip("Frecuencia de envío. El LiDAR da ~30-60 Hz; 20 alcanza de sobra " +
+                 "para mover actuadores y deja margen de red.")]
+        [Range(1, 60)] [SerializeField] int _hz = 20;
+
+        DepthZones _reductor;
+        UdpLink _link;
+
+        readonly byte[] _datagrama = new byte[Protocolo.TamTelemetria];
+        ushort[] _zonas;
+        float[] _depth = Array.Empty<float>();
+        byte[]  _conf  = Array.Empty<byte>();
+
+        ushort _seq;
+        double _ultimoEnvio = -999;
+
+        // --- Telemetría local, para el HUD -------------------------------
+        public int AnchoDepth { get; private set; }
+        public int AltoDepth { get; private set; }
+        public ushort[] Zonas => _zonas;
+        public ZoneGridConfig Grid => _grid;
+        public bool Conectado => _link != null && _link.Conectado;
+        public string Destino => _link?.Esp32?.ToString() ?? "buscando…";
+        public ushort Seq => _seq;
+        public int EnviadosPorSegundo { get; private set; }
+        public string UltimoError { get; private set; } = "";
+        public bool TieneEstado => _link != null && _link.TieneEstado;
+        public Protocolo.Estado Estado => _link?.UltimoEstado ?? default;
+
+        /// <summary>Antigüedad del último estado del ESP32. Si crece, el otro extremo se calló.</summary>
+        public double SegundosDesdeEstado =>
+            _link?.SegundosDesdeEstado(Time.realtimeSinceStartupAsDouble) ?? double.PositiveInfinity;
+
+        int _contadorEnvios;
+        double _ventanaInicio;
+
+        void Awake()
+        {
+            if (_occlusion == null) _occlusion = GetComponent<AROcclusionManager>();
+            if (_session == null) _session = FindAnyObjectByType<ARSession>();
+
+            _reductor = new DepthZones(_grid);
+            _zonas = new ushort[_reductor.ZoneCount];
+            for (int i = 0; i < _zonas.Length; i++) _zonas[i] = DepthZones.SinDato;
+
+            // La pantalla tiene que quedarse encendida: la sesión de AR muere
+            // si el teléfono se bloquea, y con ella el enlace.
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
+        }
+
+        void OnEnable()
+        {
+            try
+            {
+                _link = new UdpLink();
+            }
+            catch (Exception e)
+            {
+                // El fallo típico aquí es el permiso de red local de iOS.
+                UltimoError = "No se pudo abrir el socket: " + e.Message;
+                Debug.LogError(UltimoError);
+            }
+
+            if (_occlusion != null)
+            {
+                _occlusion.requestedEnvironmentDepthMode = EnvironmentDepthMode.Best;
+                _occlusion.environmentDepthTemporalSmoothingRequested = true;
+            }
+        }
+
+        void OnDisable()
+        {
+            _link?.Dispose();
+            _link = null;
+        }
+
+        void Update()
+        {
+            double ahora = Time.realtimeSinceStartupAsDouble;
+
+            _link?.Bombear(ahora);
+
+            if (ahora - _ventanaInicio >= 1.0)
+            {
+                EnviadosPorSegundo = _contadorEnvios;
+                _contadorEnvios = 0;
+                _ventanaInicio = ahora;
+            }
+
+            if (ahora - _ultimoEnvio < 1.0 / _hz) return;
+            _ultimoEnvio = ahora;
+
+            var banderas = Protocolo.Banderas.Ninguna;
+            if (_session != null && ARSession.state == ARSessionState.SessionTracking)
+                banderas |= Protocolo.Banderas.TrackingOk;
+
+            if (LeerProfundidad())
+            {
+                _reductor.Reduce(_depth, _conf, AnchoDepth, AltoDepth, _zonas);
+                banderas |= Protocolo.Banderas.DepthValido;
+                if (!banderas.HasFlag(Protocolo.Banderas.TrackingOk))
+                    banderas |= Protocolo.Banderas.Degradado;
+            }
+            else
+            {
+                // Sin profundidad no se inventan distancias: todas sin dato.
+                for (int i = 0; i < _zonas.Length; i++) _zonas[i] = DepthZones.SinDato;
+            }
+
+            // El datagrama se envía SIEMPRE, incluso sin datos válidos. Es lo que
+            // mantiene vivo el watchdog del ESP32 y le dice, por las banderas,
+            // que estamos acá pero sin medición; distinto de que nos hayamos ido.
+            Protocolo.EscribirTelemetria(_datagrama, _seq, banderas, _zonas, _zonas.Length);
+            unchecked { _seq++; }
+
+            if (_link != null && _link.EnviarTelemetria(_datagrama, _datagrama.Length))
+                _contadorEnvios++;
+        }
+
+        /// <summary>
+        /// Copia profundidad y confianza a buffers manejados. Devuelve false si
+        /// este frame no trae ambas imágenes.
+        /// </summary>
+        bool LeerProfundidad()
+        {
+            if (_occlusion == null) return false;
+
+            if (!_occlusion.TryAcquireEnvironmentDepthCpuImage(out var imgDepth))
+                return false;
+
+            using (imgDepth)
+            {
+                if (!_occlusion.TryAcquireEnvironmentDepthConfidenceCpuImage(out var imgConf))
+                {
+                    // Sin confianza no se puede filtrar, y sin filtrar los datos
+                    // no son confiables: preferimos no enviar medición.
+                    UltimoError = "Llega profundidad pero no el mapa de confianza.";
+                    return false;
+                }
+
+                using (imgConf)
+                {
+                    int w = imgDepth.dimensions.x;
+                    int h = imgDepth.dimensions.y;
+
+                    if (imgConf.dimensions.x != w || imgConf.dimensions.y != h)
+                    {
+                        UltimoError = "Profundidad y confianza no coinciden en tamaño.";
+                        return false;
+                    }
+
+                    if (imgDepth.format != XRCpuImage.Format.DepthFloat32)
+                    {
+                        UltimoError = "Formato de profundidad inesperado: " + imgDepth.format;
+                        return false;
+                    }
+
+                    AnchoDepth = w;
+                    AltoDepth = h;
+
+                    CopiarFloats(imgDepth.GetPlane(0), w, h, ref _depth);
+                    CopiarBytes(imgConf.GetPlane(0), w, h, ref _conf);
+                    UltimoError = "";
+                    return true;
+                }
+            }
+        }
+
+        // Las dos copias respetan rowStride: no se puede asumir que las filas
+        // vengan pegadas, y asumirlo produce una imagen cortada en diagonal.
+        static void CopiarFloats(XRCpuImage.Plane plano, int w, int h, ref float[] dst)
+        {
+            int n = w * h;
+            if (dst.Length < n) dst = new float[n];
+
+            var src = plano.data.Reinterpret<float>(1);
+            int stride = plano.rowStride / sizeof(float);
+
+            for (int y = 0; y < h; y++)
+            {
+                int so = y * stride, dof = y * w;
+                for (int x = 0; x < w; x++) dst[dof + x] = src[so + x];
+            }
+        }
+
+        static void CopiarBytes(XRCpuImage.Plane plano, int w, int h, ref byte[] dst)
+        {
+            int n = w * h;
+            if (dst.Length < n) dst = new byte[n];
+
+            var src = plano.data;
+            int stride = plano.rowStride;
+
+            for (int y = 0; y < h; y++)
+            {
+                int so = y * stride, dof = y * w;
+                for (int x = 0; x < w; x++) dst[dof + x] = src[so + x];
+            }
+        }
+    }
+}
