@@ -8,4 +8,7 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/Puente.unity
     guid: a15ed661bf2d2f2408297ac525a992df
-  m_configObjects: {}
+  m_configObjects:
+    UnityEditor.XR.ARKit.ARKitSettings: {fileID: 11400000, guid: 80de6805c8faf994d85a7bdd44d82c72, type: 2}
+    com.unity.xr.arfoundation.simulation_settings: {fileID: 11400000, guid: f67ffa0f8b7ba214193a5db98289f277, type: 2}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 1425dbcabde9d0a44ba9c27685fbbac5, type: 2}
