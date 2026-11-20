@@ -20,6 +20,7 @@
 *.csproj
 *.unityproj
 *.sln
+*.slnx
 *.suo
 *.user
 *.userprefs
@@ -30,6 +31,9 @@
 *.mdb
 *.opendb
 *.VC.db
+
+# Carpeta que genera la integracion de Unity con VS Code.
+unity/.vscode/
 
 # --- PlatformIO ----------------------------------------------------------
 .pio/
