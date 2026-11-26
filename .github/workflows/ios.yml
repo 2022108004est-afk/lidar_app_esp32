@@ -1,0 +1,113 @@
+# Compilacion de iOS en dos etapas.
+#
+# La division no es estetica: generar el proyecto de Xcode solo necesita Unity,
+# que corre en Linux (1x de minutos), mientras que compilarlo necesita Xcode,
+# que solo existe en macOS (10x de minutos). Juntar las dos cosas en un runner
+# de macOS multiplicaria por diez el costo de la etapa barata.
+#
+# El IPA sale SIN FIRMAR a proposito: no hay cuenta Apple Developer de pago, y
+# Sideloadly firma en Windows con un Apple ID gratuito. Asi el CI no necesita
+# ningun certificado.
+
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'unity/**'
+      - '.github/workflows/ios.yml'
+
+jobs:
+  proyecto-xcode:
+    name: Unity -> proyecto de Xcode
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      # Sin cache, Unity reimporta todos los assets en cada corrida.
+      - uses: actions/cache@v4
+        with:
+          path: unity/Library
+          key: Library-iOS-${{ hashFiles('unity/Assets/**', 'unity/Packages/**', 'unity/ProjectSettings/**') }}
+          restore-keys: |
+            Library-iOS-
+            Library-
+
+      - uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: unity
+          unityVersion: 6000.6.10f1
+          targetPlatform: iOS
+          allowDirtyBuild: true
+
+      # Hay que empaquetar antes de subir: upload-artifact no preserva los
+      # enlaces simbolicos de los .framework ni el bit de ejecucion de los
+      # scripts, y sin eso xcodebuild falla del otro lado.
+      - name: Empaquetar el proyecto
+        run: tar -czf proyecto-xcode.tar.gz -C build/iOS .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proyecto-xcode
+          path: proyecto-xcode.tar.gz
+          retention-days: 5
+
+  ipa:
+    name: Xcode -> IPA sin firmar
+    needs: proyecto-xcode
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: proyecto-xcode
+
+      - name: Desempaquetar
+        run: |
+          mkdir -p proyecto
+          tar -xzf proyecto-xcode.tar.gz -C proyecto
+          # El tar viene de build/iOS, que contiene una sola carpeta.
+          echo "RAIZ=$(find proyecto -name 'Unity-iPhone.xcodeproj' -maxdepth 3 \
+            -exec dirname {} \; | head -1)" >> "$GITHUB_ENV"
+
+      - name: Compilar sin firmar
+        run: |
+          cd "$RAIZ"
+          xcodebuild \
+            -project Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath salida \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO \
+            build
+
+      # Un IPA es un zip con el .app dentro de una carpeta Payload. No hace
+      # falta xcodebuild -exportArchive, que si exigiria certificados.
+      - name: Armar el IPA
+        run: |
+          APP=$(find "$RAIZ/salida/Build/Products/Release-iphoneos" \
+            -maxdepth 1 -name '*.app' | head -1)
+          echo "App encontrada: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry PuenteLidar-sin-firmar.ipa Payload
+          ls -lh PuenteLidar-sin-firmar.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PuenteLidar-ipa
+          path: PuenteLidar-sin-firmar.ipa
+          retention-days: 14
