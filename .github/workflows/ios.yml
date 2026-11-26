@@ -1,110 +1,88 @@
-# Compilacion de iOS en dos etapas.
+# Proyecto de Xcode -> IPA sin firmar.
 #
-# La division no es estetica: generar el proyecto de Xcode solo necesita Unity,
-# que corre en Linux (1x de minutos), mientras que compilarlo necesita Xcode,
-# que solo existe en macOS (10x de minutos). Juntar las dos cosas en un runner
-# de macOS multiplicaria por diez el costo de la etapa barata.
+# Unity NO corre aca, y es deliberado. Unity 6 emite un UnityEntitlementLicense
+# firmado y ligado a la maquina en lugar del .ulf que GameCI necesita, y sin
+# serial que extraer; la activacion manual por el portal tampoco funciona para
+# licencias Personal. No hay forma estable de licenciar Unity en un runner en
+# la nube.
 #
-# El IPA sale SIN FIRMAR a proposito: no hay cuenta Apple Developer de pago, y
-# Sideloadly firma en Windows con un Apple ID gratuito. Asi el CI no necesita
-# ningun certificado.
+# Entonces el proyecto de Xcode se genera localmente, donde la licencia ya
+# funciona (menu PuenteLidar > 4, o BuildIos.GenerarXcode por linea de
+# comandos), se sube una vez como asset de un release, y aca solo corre lo que
+# de verdad exige macOS: xcodebuild. Eso ademas permite re-lanzar este workflow
+# tantas veces como haga falta sin volver a subir 200 MB.
+#
+# El IPA sale SIN FIRMAR: no hay cuenta Apple Developer de pago, y Sideloadly
+# firma en Windows con un Apple ID gratuito. Asi el CI no necesita certificados.
 
-name: iOS
+name: IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'unity/**'
-      - '.github/workflows/ios.yml'
+    inputs:
+      tag:
+        description: 'Tag del release con puente-xcode.tar.gz'
+        required: true
+        default: xcode-1
 
 jobs:
-  proyecto-xcode:
-    name: Unity -> proyecto de Xcode
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          lfs: false
-
-      # Sin cache, Unity reimporta todos los assets en cada corrida.
-      - uses: actions/cache@v4
-        with:
-          path: unity/Library
-          key: Library-iOS-${{ hashFiles('unity/Assets/**', 'unity/Packages/**', 'unity/ProjectSettings/**') }}
-          restore-keys: |
-            Library-iOS-
-            Library-
-
-      - uses: game-ci/unity-builder@v4
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-        with:
-          projectPath: unity
-          unityVersion: 6000.6.10f1
-          targetPlatform: iOS
-          allowDirtyBuild: true
-
-      # Hay que empaquetar antes de subir: upload-artifact no preserva los
-      # enlaces simbolicos de los .framework ni el bit de ejecucion de los
-      # scripts, y sin eso xcodebuild falla del otro lado.
-      - name: Empaquetar el proyecto
-        run: tar -czf proyecto-xcode.tar.gz -C build/iOS .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: proyecto-xcode
-          path: proyecto-xcode.tar.gz
-          retention-days: 5
-
   ipa:
-    name: Xcode -> IPA sin firmar
-    needs: proyecto-xcode
+    name: xcodebuild -> IPA sin firmar
     runs-on: macos-latest
     timeout-minutes: 60
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: proyecto-xcode
 
+    steps:
+      - name: Bajar el proyecto de Xcode del release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'puente-xcode.tar.gz'
+          ls -lh puente-xcode.tar.gz
+
+      # El tar se armo desde dentro de iosBuild, asi que el .xcodeproj queda en
+      # la raiz de lo extraido. Se verifica en vez de asumirse: si el tar se
+      # armo desde un nivel de mas, el error aparece aca y no veinte minutos
+      # despues dentro de xcodebuild.
       - name: Desempaquetar
         run: |
           mkdir -p proyecto
-          tar -xzf proyecto-xcode.tar.gz -C proyecto
-          # El tar viene de build/iOS, que contiene una sola carpeta.
-          echo "RAIZ=$(find proyecto -name 'Unity-iPhone.xcodeproj' -maxdepth 3 \
-            -exec dirname {} \; | head -1)" >> "$GITHUB_ENV"
+          tar -xzf puente-xcode.tar.gz -C proyecto
+          test -d proyecto/Unity-iPhone.xcodeproj \
+            || { echo "No hay Unity-iPhone.xcodeproj en la raiz:"; ls proyecto; exit 1; }
+
+      - name: Esquemas disponibles
+        working-directory: proyecto
+        run: xcodebuild -list -project Unity-iPhone.xcodeproj
 
       - name: Compilar sin firmar
+        working-directory: proyecto
         run: |
-          cd "$RAIZ"
           xcodebuild \
             -project Unity-iPhone.xcodeproj \
             -scheme Unity-iPhone \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath salida \
+            -quiet \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            ENABLE_BITCODE=NO \
             build
 
-      # Un IPA es un zip con el .app dentro de una carpeta Payload. No hace
-      # falta xcodebuild -exportArchive, que si exigiria certificados.
+      # Un IPA es un zip con el .app dentro de una carpeta Payload. Se arma a
+      # mano a proposito: xcodebuild -exportArchive si exigiria certificados.
       - name: Armar el IPA
+        working-directory: proyecto
         run: |
-          APP=$(find "$RAIZ/salida/Build/Products/Release-iphoneos" \
-            -maxdepth 1 -name '*.app' | head -1)
-          echo "App encontrada: $APP"
+          APP=$(find salida/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          test -n "$APP" || { echo "xcodebuild no dejo ningun .app"; exit 1; }
+          echo "App: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry PuenteLidar-sin-firmar.ipa Payload
-          ls -lh PuenteLidar-sin-firmar.ipa
+          zip -qry ../PuenteLidar-sin-firmar.ipa Payload
+          ls -lh ../PuenteLidar-sin-firmar.ipa
 
       - uses: actions/upload-artifact@v4
         with:
