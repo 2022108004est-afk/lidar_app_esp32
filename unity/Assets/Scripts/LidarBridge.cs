@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.XR.ARFoundation;
@@ -110,6 +111,57 @@ namespace PuenteLidar
             // La pantalla tiene que quedarse encendida: la sesión de AR muere
             // si el teléfono se bloquea, y con ella el enlace.
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
+        }
+
+        /// <summary>
+        /// Inicializa XR a mano. El arranque automatico de XR Management no
+        /// dispara en este build: el diagnostico en el dispositivo mostraba
+        /// init=False con Instance no nula, o sea que InitializeLoaderSync
+        /// nunca llego a correr. Sin loader no hay subsistemas, sin
+        /// subsistemas ARSession se queda en None, y no hay profundidad.
+        ///
+        /// Hacerlo explicito tambien deja el fallo visible: si ningun loader
+        /// inicializa, se dice, en lugar de terminar en un 0x0 silencioso.
+        /// </summary>
+        IEnumerator Start()
+        {
+            var ajustes = XRGeneralSettings.Instance;
+            var mgr = ajustes != null ? ajustes.Manager : null;
+            if (mgr == null)
+            {
+                UltimoError = "XR: no hay XRGeneralSettings en el build.";
+                yield break;
+            }
+
+            if (!mgr.isInitializationComplete)
+                yield return mgr.InitializeLoader();
+
+            if (mgr.activeLoader == null)
+            {
+                UltimoError = "XR: ningun loader pudo inicializarse.";
+                yield break;
+            }
+
+            mgr.StartSubsystems();
+
+            // ARSession y AROcclusionManager ya hicieron su OnEnable cuando
+            // todavia no existian los subsistemas. Reiniciarlos es lo que los
+            // hace engancharse a los que acaban de aparecer.
+            if (_session != null)
+            {
+                _session.enabled = false;
+                yield return null;
+                _session.enabled = true;
+            }
+
+            if (_occlusion != null)
+            {
+                _occlusion.enabled = false;
+                yield return null;
+                _occlusion.enabled = true;
+                _occlusion.requestedEnvironmentDepthMode = EnvironmentDepthMode.Best;
+                _occlusion.environmentDepthTemporalSmoothingRequested = true;
+            }
         }
 
         void OnEnable()
