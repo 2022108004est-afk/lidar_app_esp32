@@ -81,6 +81,13 @@ jobs:
           echo "App: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
+          # Unity distribuye UnityRuntime.framework ya firmado por ellos. Esa
+          # firma sobrevive a CODE_SIGNING_ALLOWED=NO, y despues iOS rechaza la
+          # instalacion con ApplicationVerificationFailed 0xe8008001: el
+          # framework anidado esta firmado por un certificado que no es el de
+          # la app. Hay que sacarla para que la firme quien firme la app.
+          find Payload -name '_CodeSignature' -type d -print -exec rm -rf {} +
+          test -z "$(find Payload -name '_CodeSignature')" || { echo "quedaron firmas"; exit 1; }
           zip -qry ../PuenteLidar-sin-firmar.ipa Payload
           ls -lh ../PuenteLidar-sin-firmar.ipa
 
