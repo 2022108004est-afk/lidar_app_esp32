@@ -110,6 +110,12 @@ namespace PuenteLidar
                 yInfo += 18 * _escala;
             }
 
+            // Diagnostico de AR: ocupa dos renglones y es feo, pero mientras la
+            // cadena de AR no arranque es la unica ventana al problema.
+            GUI.Label(new Rect(x0, yInfo, 1200 * _escala, 22 * _escala),
+                _puente.Diagnostico, _texto);
+            yInfo += 18 * _escala;
+
             if (!string.IsNullOrEmpty(_puente.UltimoError))
             {
                 var prev = GUI.color;

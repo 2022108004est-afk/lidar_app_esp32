@@ -3,6 +3,7 @@ using Unity.Collections;
 using UnityEngine;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
+using UnityEngine.XR.Management;
 
 namespace PuenteLidar
 {
@@ -48,6 +49,45 @@ namespace PuenteLidar
         public ushort Seq => _seq;
         public int EnviadosPorSegundo { get; private set; }
         public string UltimoError { get; private set; } = "";
+
+        /// <summary>
+        /// Estado crudo de la cadena de AR, para el HUD. Existe porque desde
+        /// afuera del telefono no hay forma de saber en cual de los tres
+        /// eslabones se corta: XR sin inicializar, sesion sin arrancar, o
+        /// subsistema de oclusion sin profundidad. Los tres dan el mismo
+        /// sintoma visible, que es 0x0.
+        /// </summary>
+        public string Diagnostico
+        {
+            get
+            {
+                string xr;
+                var inst = XRGeneralSettings.Instance;
+                if (inst == null) xr = "XR: Instance=NULL";
+                else
+                {
+                    var mgr = inst.Manager;
+                    xr = mgr == null
+                        ? "XR: Manager=NULL"
+                        : $"XR: loader={mgr.activeLoader?.GetType().Name ?? "ninguno"} " +
+                          $"init={mgr.isInitializationComplete}";
+                }
+
+                string ses = $"sesion={ARSession.state}";
+
+                string occ;
+                if (_occlusion == null) occ = "occ=NULL";
+                else
+                {
+                    var sub = _occlusion.subsystem;
+                    occ = $"occ: enabled={_occlusion.enabled} " +
+                          $"sub={(sub == null ? "NULL" : (sub.running ? "corriendo" : "parado"))} " +
+                          $"modo={_occlusion.currentEnvironmentDepthMode}";
+                }
+
+                return xr + " · " + ses + " · " + occ;
+            }
+        }
         public bool TieneEstado => _link != null && _link.TieneEstado;
         public Protocolo.Estado Estado => _link?.UltimoEstado ?? default;
 
