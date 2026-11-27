@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
 using UnityEditor.XR.Management;
@@ -62,6 +63,25 @@ namespace PuenteLidar.EditorTools
             EditorUtility.SetDirty(porPlataforma);
             EditorUtility.SetDirty(ajustes);
             AssetDatabase.SaveAssets();
+
+            // XR Management lee XRGeneralSettings.Instance al arrancar el player,
+            // y esa instancia solo existe si el activo viaja en Preloaded Assets.
+            // La pantalla de XR Plug-in Management lo agrega sola cuando se la
+            // usa a mano; por codigo hay que hacerlo explicito.
+            //
+            // Sin esto la app compila, instala y corre, pero ARKit no se
+            // inicializa nunca: ARSession se queda sin subsistemas, iOS no llega
+            // a pedir permiso de camara, y no hay un solo frame de profundidad.
+            // El fallo es silencioso, que es lo que lo hace caro de encontrar.
+            var precarga = PlayerSettings.GetPreloadedAssets()
+                                         .Where(a => a != null)
+                                         .ToList();
+            if (!precarga.Contains(porPlataforma))
+            {
+                precarga.Add(porPlataforma);
+                PlayerSettings.SetPreloadedAssets(precarga.ToArray());
+                Debug.Log("[PuenteLidar] XRGeneralSettings agregado a Preloaded Assets.");
+            }
 
             var activos = ajustes.Manager.activeLoaders;
             Debug.Log($"[PuenteLidar] ARKit habilitado para iOS. " +
