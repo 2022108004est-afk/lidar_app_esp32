@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using UnityEditor.Build;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
 using UnityEditor.XR.Management;
@@ -83,6 +86,24 @@ namespace PuenteLidar.EditorTools
                 Debug.Log("[PuenteLidar] XRGeneralSettings agregado a Preloaded Assets.");
             }
 
+            // El paquete de ARKit agrega este define desde su propio
+            // LoaderEnabledCheck, pero su constructor estatico hace
+            // "if (Application.isBatchMode) return;" antes de llegar a hacerlo.
+            // Compilando por linea de comandos, entonces, nunca se agrega: el
+            // codigo C# del proveedor de ARKit queda compilado en vacio y
+            // ARKitLoader.Initialize() devuelve false en el dispositivo.
+            const string DefineArkit = "UNITY_XR_ARKIT_LOADER_ENABLED";
+            var objetivo = NamedBuildTarget.iOS;
+            var defines = new HashSet<string>(
+                PlayerSettings.GetScriptingDefineSymbols(objetivo)
+                              .Split(';')
+                              .Where(d => !string.IsNullOrWhiteSpace(d)));
+            if (defines.Add(DefineArkit))
+            {
+                PlayerSettings.SetScriptingDefineSymbols(objetivo, string.Join(";", defines));
+                Debug.Log("[PuenteLidar] Define agregado: " + DefineArkit);
+            }
+
             var activos = ajustes.Manager.activeLoaders;
             Debug.Log($"[PuenteLidar] ARKit habilitado para iOS. " +
                       $"Loaders activos: {activos.Count}");
@@ -104,6 +125,8 @@ namespace PuenteLidar.EditorTools
                 options = BuildOptions.None,
             };
 
+            ForzarLoaderArkitHabilitado();
+
             Debug.Log("[PuenteLidar] Generando proyecto de Xcode en " + destino);
 
             BuildReport reporte = BuildPipeline.BuildPlayer(opciones);
@@ -116,6 +139,41 @@ namespace PuenteLidar.EditorTools
 
             if (r.result != BuildResult.Succeeded)
                 throw new Exception("El build fallo: " + r.result);
+        }
+
+        /// <summary>
+        /// Marca el loader de ARKit como habilitado en su procesador de build.
+        ///
+        /// Ese flag decide si libUnityARKit.a entra al proyecto de Xcode, y en
+        /// modo batch queda en false porque el constructor estatico del paquete
+        /// se va antes de calcularlo. El resultado es un build que compila,
+        /// instala y corre sin el proveedor nativo de ARKit: no hay subsistemas,
+        /// ARSession se queda en None y no llega profundidad, sin un solo error.
+        ///
+        /// El tipo es internal, de ahi la reflexion. Si el paquete cambia y el
+        /// campo desaparece, se avisa en lugar de seguir en silencio.
+        /// </summary>
+        static void ForzarLoaderArkitHabilitado()
+        {
+            var tipo = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(a => a.GetType("UnityEditor.XR.ARKit.ARKitBuildProcessor"))
+                .FirstOrDefault(t => t != null);
+
+            if (tipo == null)
+            {
+                Debug.LogWarning("[PuenteLidar] No se encontro ARKitBuildProcessor.");
+                return;
+            }
+
+            var campo = tipo.GetField("loaderEnabled", BindingFlags.Public | BindingFlags.Static);
+            if (campo == null)
+            {
+                Debug.LogWarning("[PuenteLidar] ARKitBuildProcessor.loaderEnabled ya no existe.");
+                return;
+            }
+
+            campo.SetValue(null, true);
+            Debug.Log("[PuenteLidar] loaderEnabled forzado a true para incluir libUnityARKit.a.");
         }
 
         /// <summary>Los dos pasos, para la linea de comandos.</summary>
