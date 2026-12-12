@@ -23,12 +23,22 @@ on:
       tag:
         description: 'Tag del release con puente-xcode.tar.gz'
         required: true
-        default: xcode-1
+        default: xcode-5
+      runner:
+        description: 'Imagen de macOS. Las arm64 sufren congestion; macos-13 es Intel, otra cola.'
+        required: false
+        default: macos-latest
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-14
+          - macos-13
 
 jobs:
   ipa:
     name: xcodebuild -> IPA sin firmar
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
 
     steps:
