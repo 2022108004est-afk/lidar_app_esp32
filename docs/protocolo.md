@@ -37,15 +37,15 @@ ESP32 aprende la IP de la app del campo de origen del datagrama. Si la difusión
 está bloqueada pero la telemetría llega igual, ambos lados aprenden la IP del
 otro del origen del primer datagrama válido.
 
-## Telemetría · app → ESP32 · 28 bytes
+## Telemetría · app → ESP32 · 10 bytes
 
 | Offset | Bytes | Campo | Tipo | Notas |
 |---:|---:|---|---|---|
-| 0 | 1 | `version` | uint8 | `0x01` |
+| 0 | 1 | `version` | uint8 | `0x02` |
 | 1 | 1 | `flags` | uint8 | ver abajo |
 | 2 | 2 | `seq` | uint16 | contador incremental, con desborde |
-| 4 | 24 | `zonas[12]` | uint16[] | distancia en mm; `0xFFFF` = sin dato |
-| | **28** | | | |
+| 4 | 6 | `nivel[6]` | uint8[] | un nivel por motor |
+| | **10** | | | |
 
 ### Banderas
 
@@ -57,28 +57,51 @@ otro del origen del primer datagrama válido.
 
 El datagrama se envía **siempre**, incluso sin medición válida: es lo que
 mantiene vivo el watchdog y distingue «estoy acá pero no veo» de «me fui».
-Cuando `DEPTH_VALIDO` está en cero, las doce zonas valen `0xFFFF`.
+Cuando `DEPTH_VALIDO` está en cero, los seis niveles valen 0.
 
-### Orden de las zonas
+### Por qué viajan niveles y no distancias
 
-Visto desde la cámara, fila superior primero, de izquierda a derecha:
+El teléfono decide **qué** comunicar y el ESP32 decide **cómo se siente**. El
+ritmo de los pulsos se genera en la placa con `millis()`, así la vibración no
+tiembla cuando un datagrama llega tarde: el ritmo no depende de la red.
+
+### Los niveles
+
+| Valor | Nombre | Distancia | Patrón |
+|---:|---|---|---|
+| 0 | apagado | — | nada |
+| 1 | aviso | 2–3 m | pulsos lentos (120 ms on / 680 off) |
+| 2 | cuidado | 1–2 m | pulsos rápidos (90 / 210) |
+| 3 | peligro | < 1 m | vibración continua |
+| 4 | camino libre | — | latido suave (400 / 400), modo brújula |
+
+Los umbrales tienen **histéresis**: se entra a «peligro» a 1000 mm y se sale a
+1200. Sin eso, un obstáculo justo en el límite hace saltar el motor entre dos
+ritmos y se vuelve ilegible.
+
+La piel distingue mal una intensidad del 70 % de una del 80 %, pero sí
+distingue el ritmo. Por eso los tres niveles de alerta van a intensidad plena
+y lo que los diferencia es el patrón, como el sensor de retroceso de un auto.
+«Camino libre» es la excepción: va más suave porque no avisa de un peligro,
+guía.
+
+### Orden de los motores
+
+Arco de oreja a oreja, visto desde la persona:
 
 ```
-z0   z1   z2   z3     fila superior
-z4   z5   z6   z7     fila media
-z8   z9  z10  z11     fila inferior
+ m0      m1        m2      m3       m4        m5
+izq   izq-frente  frente  frente  der-frente  der
 ```
 
-### El centinela
+### Como máximo dos motores a la vez
 
-`0xFFFF` significa **«el sensor no sabe»**, no «está despejado». Se emite
-cuando menos del 5 % de los píxeles de la zona superan el umbral de confianza.
-Tratarlo como «lejos» es la vía rápida a que un actuador se mueva hacia un
-obstáculo que sí estaba ahí.
-
-Las distancias se **acotan** a `[200, 5000]` mm en lugar de invalidarse: «hay
-algo pegado al sensor» es información accionable, y «más lejos que el alcance»
-equivale a despejado.
+La app activa solo los uno o dos sectores más peligrosos y apaga el resto. Con
+diez obstáculos alrededor, diez motores vibrando son ruido y la persona no
+puede saber cuál importa. La prioridad no es la distancia sino el **tiempo
+hasta el choque** (distancia dividida por la velocidad de acercamiento): una
+pared al costado a 1 m que no se acerca importa menos que un poste a 2 m al
+que vamos de frente.
 
 ## Estado · ESP32 → app · 12 bytes
 
@@ -97,9 +120,9 @@ Códigos: `0` OK · `1` failsafe por timeout · `2` paquete inválido ·
 
 ---
 
-## Las dos reglas que hacen seguro el sistema
+## Las tres reglas que hacen seguro el sistema
 
-UDP no garantiza entrega **ni orden**, y esto mueve cosas físicas. De ahí dos
+UDP no garantiza entrega **ni orden**, y esto mueve cosas físicas. De ahí tres
 reglas que el receptor debe cumplir y que están implementadas tanto en el
 firmware como en `tools/esp32_falso.py`:
 
@@ -119,9 +142,14 @@ reproducir, y que se previene con tres líneas.
 
 ### 2. Failsafe por timeout
 
-Cada datagrama válido rearma un temporizador de **200 ms**. Si vence —se cerró
+Cada datagrama válido rearma un temporizador de **300 ms**. Si vence —se cerró
 la app, se cayó el WiFi, se bloqueó el teléfono— los actuadores van a posición
 neutra. El ESP32 **arranca en failsafe**, así que nunca se mueve antes de
 recibir una orden real.
 
 Se prueba con `python3 tools/emulador.py --ip <esp32> --cortes`.
+
+> El sentinela `0xFFFF` y la grilla de 12 zonas pertenecían a la versión 1
+> del protocolo, cuando viajaban distancias. Desde la v2 el ESP32 no ve
+> milímetros: la reducción, el suavizado y la decisión de nivel ocurren
+> enteros en el teléfono.

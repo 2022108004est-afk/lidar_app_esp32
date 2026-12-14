@@ -28,37 +28,29 @@ import protocolo as P
 
 
 def escena_estatico(t):
-    """Pared plana a 2 m, con una zona sin dato para ejercitar el centinela."""
-    z = [2000] * P.N_ZONAS
-    z[3] = P.SIN_DATO
-    return z
+    """Todo quieto a 2 m."""
+    return [2000] * P.N_MOTORES
 
 
 def escena_acercarse(t):
-    """Un obstaculo central que se acerca de 4 m a 0.3 m y vuelve, cada 6 s."""
-    fase = (t % 6.0) / 6.0
-    d = 4000 - 3700 * (1 - abs(2 * fase - 1))
-    z = [3500] * P.N_ZONAS
-    for i in (5, 6):  # zonas centrales de la fila media
+    """Un obstaculo al frente que se acerca y se aleja, de 3,5 m a 0,5 m."""
+    d = 2000 + 1500 * math.cos(t * 0.6)
+    z = [3500] * P.N_MOTORES
+    for i in (2, 3):  # los dos sectores frontales
         z[i] = int(d)
     return z
 
 
 def escena_barrido(t):
-    """Un obstaculo a 0.8 m que barre las columnas de izquierda a derecha."""
-    col = int((t % 4.0) / 4.0 * 4) % 4
-    z = [3000] * P.N_ZONAS
-    for fila in range(3):
-        z[fila * 4 + col] = 800
+    """Un obstaculo a 1,2 m que recorre el arco de oreja a oreja."""
+    z = [3000] * P.N_MOTORES
+    z[int(t * 1.5) % P.N_MOTORES] = 1200
     return z
 
 
 def escena_ruido(t):
-    """Todo aleatorio: busca que el firmware no asuma continuidad."""
-    return [
-        P.SIN_DATO if random.random() < 0.15 else random.randint(200, 5000)
-        for _ in range(P.N_ZONAS)
-    ]
+    """Distancias al azar: para ver que el suavizado y la histeresis sirvan."""
+    return [random.randint(400, 3500) for _ in range(P.N_MOTORES)]
 
 
 ESCENAS = {
@@ -67,6 +59,69 @@ ESCENAS = {
     "barrido": escena_barrido,
     "ruido": escena_ruido,
 }
+
+
+# --- Lo que en el trabajo real hace el iPhone -----------------------------
+#
+# El emulador no manda distancias: manda niveles, igual que la app. Tener la
+# decision aqui tambien permite afinarla en segundos, sin recompilar nada.
+
+UMBRAL_ENTRA = {P.NIVEL_PELIGRO: 1000, P.NIVEL_CUIDADO: 2000, P.NIVEL_AVISO: 3000}
+UMBRAL_SALE = {P.NIVEL_PELIGRO: 1200, P.NIVEL_CUIDADO: 2200, P.NIVEL_AVISO: 3200}
+
+MAX_ACTIVOS = 2          # "el que gana se lleva casi todo"
+ALFA = 0.4               # media movil exponencial
+
+
+class Priorizador:
+    """Suaviza, clasifica con histeresis y deja activos solo los peores."""
+
+    def __init__(self):
+        self.suave = None
+        self.previo = [0] * P.N_MOTORES
+        self.anterior = None
+
+    def _nivel(self, mm, nivel_previo):
+        # La histeresis es asimetrica a proposito: entrar a un nivel cuesta
+        # menos que salir, asi un obstaculo en el limite no hace titilar el
+        # motor entre dos ritmos.
+        for niv in (P.NIVEL_PELIGRO, P.NIVEL_CUIDADO, P.NIVEL_AVISO):
+            umbral = UMBRAL_SALE[niv] if nivel_previo >= niv else UMBRAL_ENTRA[niv]
+            if mm < umbral:
+                return niv
+        return P.NIVEL_APAGADO
+
+    def niveles(self, zonas, dt):
+        if self.suave is None:
+            self.suave = list(map(float, zonas))
+        else:
+            self.suave = [ALFA * z + (1 - ALFA) * s
+                          for z, s in zip(zonas, self.suave)]
+
+        # Tiempo hasta el choque: lo que se acerca rapido urge mas que lo que
+        # simplemente esta cerca. Una pared al costado a 1 m que no se acerca
+        # importa menos que un poste a 2 m al que vamos de frente.
+        if self.anterior is None or dt <= 0:
+            ttc = [float("inf")] * P.N_MOTORES
+        else:
+            ttc = []
+            for s, a in zip(self.suave, self.anterior):
+                vel = (a - s) / dt          # mm/s de acercamiento
+                ttc.append(s / vel if vel > 50 else float("inf"))
+        self.anterior = list(self.suave)
+
+        crudos = [self._nivel(mm, pv) for mm, pv in zip(self.suave, self.previo)]
+
+        # Orden de peligro: primero el menor tiempo hasta el choque y, a
+        # igualdad, el mas cercano.
+        candidatos = [i for i in range(P.N_MOTORES) if crudos[i] != P.NIVEL_APAGADO]
+        candidatos.sort(key=lambda i: (ttc[i], self.suave[i]))
+        ganadores = set(candidatos[:MAX_ACTIVOS])
+
+        salida = [crudos[i] if i in ganadores else P.NIVEL_APAGADO
+                  for i in range(P.N_MOTORES)]
+        self.previo = salida
+        return salida
 
 
 def main():
@@ -114,6 +169,8 @@ def main():
         sock.settimeout(0.0)
 
     escena = ESCENAS[args.escena]
+    prior = Priorizador()
+    t_previo = 0.0
     periodo = 1.0 / args.hz
     seq = 0
     enviados = descartados = 0
@@ -134,8 +191,10 @@ def main():
 
             if not en_corte:
                 zonas = escena(t)
+                niveles = prior.niveles(zonas, t - t_previo)
+                t_previo = t
                 dg = P.empaquetar_telemetria(
-                    seq, P.F_TRACKING_OK | P.F_DEPTH_VALIDO, zonas)
+                    seq, P.F_TRACKING_OK | P.F_DEPTH_VALIDO, niveles)
                 seq = (seq + 1) & 0xFFFF
 
                 # El desorden se simula reteniendo un datagrama un ciclo y

@@ -14,7 +14,7 @@
 // Tiempo sin telemetría válida tras el cual los actuadores van a neutro.
 // Es el parámetro de seguridad del sistema: UDP no garantiza entrega y la app
 // puede desaparecer sin avisar.
-#define TIMEOUT_FAILSAFE_MS 200
+#define TIMEOUT_FAILSAFE_MS 300
 
 // Puertos UDP. PlatformIO los define en build_flags; estos respaldos existen
 // para que el archivo también compile tal cual en el IDE de Arduino.

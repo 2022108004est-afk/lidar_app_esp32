@@ -6,7 +6,7 @@ unity/Assets/Scripts/Protocolo.cs y firmware/src/main.cpp. Ver docs/protocolo.md
 
 import struct
 
-VERSION = 1
+VERSION = 2
 
 PUERTO_ESP32 = 50000  # escucha el ESP32: sondas y telemetria
 PUERTO_APP = 50001  # escucha la app: respuesta de sonda y estado
@@ -14,10 +14,24 @@ PUERTO_APP = 50001  # escucha la app: respuesta de sonda y estado
 SONDA = b"LIDR"
 RESPUESTA_SONDA = b"ESP3"
 
-N_ZONAS = 12
-SIN_DATO = 0xFFFF
+N_MOTORES = 6
 
-TAM_TELEMETRIA = 4 + 2 * N_ZONAS  # 28
+# Niveles por motor. El teléfono decide; el ESP32 solo genera el ritmo.
+NIVEL_APAGADO = 0
+NIVEL_AVISO = 1  # 2-3 m: pulsos lentos
+NIVEL_CUIDADO = 2  # 1-2 m: pulsos rapidos
+NIVEL_PELIGRO = 3  # <1 m: vibracion continua
+NIVEL_CAMINO_LIBRE = 4  # modo brujula: por aqui hay espacio
+
+NIVELES = {
+    0: "apagado",
+    1: "aviso",
+    2: "cuidado",
+    3: "PELIGRO",
+    4: "libre",
+}
+
+TAM_TELEMETRIA = 4 + N_MOTORES  # 10
 TAM_ESTADO = 12
 
 # Banderas
@@ -32,30 +46,28 @@ ESTADOS = {
     3: "ACTUADOR_SATURADO",
 }
 
-# "<" fija little-endian y, de paso, elimina el relleno de alineación que
-# struct insertaría con el formato nativo.
-_TELEMETRIA = struct.Struct("<BBH" + "H" * N_ZONAS)
+_TELEMETRIA = struct.Struct("<BBH" + "B" * N_MOTORES)
 _ESTADO = struct.Struct("<BBHHHI")
 
 assert _TELEMETRIA.size == TAM_TELEMETRIA, _TELEMETRIA.size
 assert _ESTADO.size == TAM_ESTADO, _ESTADO.size
 
 
-def empaquetar_telemetria(seq, banderas, zonas):
-    """zonas: iterable de hasta 12 enteros en mm. Se rellena con SIN_DATO."""
-    z = list(zonas)[:N_ZONAS]
-    z += [SIN_DATO] * (N_ZONAS - len(z))
-    return _TELEMETRIA.pack(VERSION, banderas, seq & 0xFFFF, *z)
+def empaquetar_telemetria(seq, banderas, niveles):
+    """niveles: iterable de hasta 6 enteros 0-4. Se rellena con 0 (apagado)."""
+    n = [int(x) & 0xFF for x in list(niveles)[:N_MOTORES]]
+    n += [NIVEL_APAGADO] * (N_MOTORES - len(n))
+    return _TELEMETRIA.pack(VERSION, banderas, seq & 0xFFFF, *n)
 
 
 def desempaquetar_telemetria(datos):
-    """Devuelve (seq, banderas, [zonas]) o None si el datagrama no es válido."""
+    """Devuelve (seq, banderas, [niveles]) o None si el datagrama no es valido."""
     if len(datos) != TAM_TELEMETRIA:
         return None
-    version, banderas, seq, *zonas = _TELEMETRIA.unpack(datos)
+    version, banderas, seq, *niveles = _TELEMETRIA.unpack(datos)
     if version != VERSION:
         return None
-    return seq, banderas, zonas
+    return seq, banderas, niveles
 
 
 def empaquetar_estado(codigo, ultimo_seq, perdidos, fuera_de_orden, uptime_ms):
@@ -93,12 +105,7 @@ def delta_seq(seq, ultimo):
     return ((seq - ultimo + 0x8000) & 0xFFFF) - 0x8000
 
 
-def grilla(zonas, cols=4):
-    """Las zonas como una grilla de texto, para mirarlas en la terminal."""
-    filas = []
-    for i in range(0, len(zonas), cols):
-        celdas = [
-            "   --" if z == SIN_DATO else f"{z/1000:5.2f}" for z in zonas[i : i + cols]
-        ]
-        filas.append(" ".join(celdas))
-    return "\n".join(filas)
+def arco(niveles):
+    """Los niveles como un arco de texto, de oreja izquierda a derecha."""
+    simbolo = {0: " . ", 1: " o ", 2: " O ", 3: "[#]", 4: " ~ "}
+    return "".join(simbolo.get(n, " ? ") for n in niveles)

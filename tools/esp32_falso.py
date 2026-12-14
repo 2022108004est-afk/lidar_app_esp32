@@ -17,14 +17,14 @@ import time
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import protocolo as P
 
-TIMEOUT_FAILSAFE = 0.200  # igual que TIMEOUT_FAILSAFE_MS en el firmware
+TIMEOUT_FAILSAFE = 0.300  # igual que TIMEOUT_FAILSAFE_MS en el firmware
 
 
 def main():
     ap = argparse.ArgumentParser(description="ESP32 falso para el Puente LiDAR-ESP32")
     ap.add_argument("--puerto", type=int, default=P.PUERTO_ESP32)
     ap.add_argument("--crudo", action="store_true",
-                   help="una linea por datagrama en lugar de la grilla refrescada")
+                   help="una linea por datagrama en lugar del arco refrescado")
     args = ap.parse_args()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -32,7 +32,7 @@ def main():
     sock.bind(("", args.puerto))
     sock.settimeout(0.05)
 
-    zonas = [P.SIN_DATO] * P.N_ZONAS
+    niveles = [P.NIVEL_APAGADO] * P.N_MOTORES
     banderas = 0
     ultimo_seq = None
     perdidos = desorden = invalidos = recibidos = 0
@@ -65,7 +65,7 @@ def main():
                         invalidos += 1
                         print(f"  datagrama invalido: {len(datos)} bytes", flush=True)
                     else:
-                        seq, banderas_rx, zonas_rx = paquete
+                        seq, banderas_rx, niveles_rx = paquete
                         aceptar = True
 
                         if ultimo_seq is not None:
@@ -78,7 +78,7 @@ def main():
 
                         if aceptar:
                             ultimo_seq = seq
-                            zonas = zonas_rx
+                            niveles = niveles_rx
                             banderas = banderas_rx
                             recibidos += 1
                             ultimo_paquete = time.monotonic()
@@ -89,7 +89,7 @@ def main():
                                 print("Enlace recuperado: fuera de failsafe.", flush=True)
 
                             if args.crudo:
-                                print(f"seq={seq} banderas={banderas:#04x} {zonas}",
+                                print(f"seq={seq} banderas={banderas:#04x} {P.arco(niveles)}",
                                       flush=True)
 
             ahora = time.monotonic()
@@ -120,7 +120,7 @@ def main():
                           f"desorden={desorden} invalidos={invalidos} "
                           f"| {'FAILSAFE' if en_failsafe else 'activo'} "
                           f"| {' '.join(flags) or 'sin banderas'}")
-                    print(P.grilla(zonas), flush=True)
+                    print(P.arco(niveles), flush=True)
 
     except KeyboardInterrupt:
         print(f"\nFin. rx={recibidos} perdidos={perdidos} desorden={desorden}")
