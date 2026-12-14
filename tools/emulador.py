@@ -53,8 +53,38 @@ def escena_ruido(t):
     return [random.randint(400, 3500) for _ in range(P.N_MOTORES)]
 
 
+SECTORES = ["IZQ", "DIA-I", "CEN-I", "CEN-D", "DIA-D", "DER"]
+SEGUNDOS_POR_SECTOR = 6.0
+
+
+def escena_secuencia(t):
+    """Un sector por vez, de izquierda a derecha, recorriendo los tres niveles.
+
+    Sirve para verificar el cableado y el orden: con el LED interno como
+    resumen, el log de la placa dice que sector deberia estar activo, asi no
+    hay que contar posiciones a mano.
+
+    La aproximacion ocupa el 65 % de la ventana y el resto se queda cerca. Sin
+    esa pausa, el nivel "peligro" se cruzaba justo al cambiar de sector y no
+    llegaba a verse: la media movil tarda unas decimas en seguir al valor y el
+    sector saltaba antes.
+    """
+    i = int(t / SEGUNDOS_POR_SECTOR) % P.N_MOTORES
+    fase = (t % SEGUNDOS_POR_SECTOR) / SEGUNDOS_POR_SECTOR
+
+    if fase < 0.65:
+        d = 3400 - (3400 - 700) * (fase / 0.65)   # 3,4 m -> 0,7 m
+    else:
+        d = 700                                    # se queda en peligro
+
+    z = [3500] * P.N_MOTORES
+    z[i] = int(d)
+    return z
+
+
 ESCENAS = {
     "estatico": escena_estatico,
+    "secuencia": escena_secuencia,
     "acercarse": escena_acercarse,
     "barrido": escena_barrido,
     "ruido": escena_ruido,
@@ -228,11 +258,22 @@ def main():
                           f"perdidos={est['perdidos']} desorden={est['desorden']}",
                           flush=True)
 
-            if ahora - ultimo_informe >= 2.0:
+            if ahora - ultimo_informe >= 0.5:
                 ultimo_informe = ahora
                 etiqueta = " [CORTE]" if en_corte else ""
-                print(f"-> enviados={enviados} descartados={descartados}"
-                      f" seq={seq}{etiqueta}", flush=True)
+
+                # Distancia por sector y nivel resultante. El ESP32 ya no ve
+                # milimetros, asi que este es el unico lugar donde se puede
+                # contrastar "que midio" contra "que se decidio".
+                dist = " ".join(
+                    f"{SECTORES[i]}:{zonas[i]/1000:4.2f}" for i in range(P.N_MOTORES))
+                activos = ", ".join(
+                    f"{SECTORES[i]}={P.NIVELES[niveles[i]]}"
+                    for i in range(P.N_MOTORES) if niveles[i] != P.NIVEL_APAGADO
+                ) or "ninguno"
+
+                print(f"{dist}  |{P.arco(niveles)}|  {activos}"
+                      f"  (env={enviados} seq={seq}){etiqueta}", flush=True)
 
             time.sleep(max(0.0, periodo - (time.monotonic() - ahora)))
 

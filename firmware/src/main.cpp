@@ -54,8 +54,8 @@ enum Estado : uint8_t {
 // Los seis motores van en arco de oreja a oreja. El indice 0 es la oreja
 // izquierda y el 5 la derecha, visto desde la persona:
 //
-//     m0      m1      m2      m3      m4      m5
-//   izq   izq-frente  frente  frente  der-frente  der
+//   m0     m1      m2      m3      m4     m5
+//   IZQ   DIA-I   CEN-I   CEN-D   DIA-D   DER
 //
 // Cambiar de motores ERM a LRA, o de seis a ocho, toca PIN_MOTOR y
 // INTENSIDAD y nada mas. El protocolo y la app no se enteran.
@@ -66,6 +66,11 @@ enum Estado : uint8_t {
 #endif
 
 static const uint8_t PIN_MOTOR[N_MOTORES] = PIN_MOTORES;
+
+// Para el log: saber que sector se encendio sin contar posiciones a mano.
+static const char* NOMBRE[N_MOTORES] = {
+  "IZQ", "DIA-I", "CEN-I", "CEN-D", "DIA-D", "DER"
+};
 
 // 20 kHz queda por encima de lo audible: a frecuencias bajas el motor chilla
 // y el zumbido molesta mas que la vibracion que se quiere comunicar.
@@ -96,6 +101,29 @@ static uint8_t  nivel[N_MOTORES];        // lo ultimo que pidio el telefono
 static bool     motorEncendido[N_MOTORES];
 static uint32_t motorUltimoMs[N_MOTORES];
 
+// LED de la placa como resumen del arco: muestra el nivel mas urgente de los
+// seis, con el mismo ritmo. Existe para poder probar los patrones sin tener
+// los seis motores conectados; no reemplaza a ninguna salida.
+#ifndef PIN_LED_INTERNO
+  #ifdef LED_BUILTIN
+    #define PIN_LED_INTERNO LED_BUILTIN
+  #else
+    #define PIN_LED_INTERNO 2     // GPIO2 en la mayoria de las DevKit clasicas
+  #endif
+#endif
+
+// Va por PWM igual que los motores, no por digitalWrite: si no, el LED no
+// probaria el mismo camino que la salida real y la intensidad del nivel
+// "camino libre" (90 de 255) no se distinguiria de las alertas.
+#ifndef PWM_CANAL_LED
+  #define PWM_CANAL_LED PIN_LED_INTERNO
+#endif
+
+static bool     ledEncendido = false;
+static uint32_t ledUltimoMs  = 0;
+
+static void escribirLedInterno(uint8_t duty) { ledcWrite(PIN_LED_INTERNO, duty); }
+
 static void escribirMotor(uint8_t i, uint8_t duty) {
   ledcWrite(PIN_MOTOR[i], duty);
 }
@@ -106,6 +134,20 @@ static void irANeutro() {
     motorEncendido[i] = false;
     escribirMotor(i, 0);
   }
+  ledEncendido = false;
+  escribirLedInterno(0);
+}
+
+// El nivel mas urgente del arco. "Camino libre" no compite con las alertas:
+// es un modo distinto, no una urgencia mayor que peligro.
+static uint8_t nivelResumen() {
+  uint8_t peor = NIV_APAGADO;
+  for (uint8_t i = 0; i < N_MOTORES; i++) {
+    uint8_t v = nivel[i];
+    if (v == NIV_CAMINO_LIBRE) { if (peor == NIV_APAGADO) peor = v; continue; }
+    if (v > peor || peor == NIV_CAMINO_LIBRE) peor = v;
+  }
+  return peor;
 }
 
 // Guarda los niveles. No toca los motores: de eso se encarga
@@ -153,6 +195,23 @@ static void actualizarMotores() {
       escribirMotor(i, motorEncendido[i] ? INTENSIDAD[nv] : 0);
     }
   }
+
+  // Y el LED de la placa, con el mismo ritmo que el peor de los seis.
+  uint8_t  nr = nivelResumen();
+  Patron   pl = PATRON[nr];
+
+  if (nr == NIV_APAGADO) {
+    if (ledEncendido) { ledEncendido = false; escribirLedInterno(0); }
+  } else if (pl.offMs == 0) {
+    if (!ledEncendido) { ledEncendido = true; escribirLedInterno(INTENSIDAD[nr]); }
+  } else {
+    uint16_t espera = ledEncendido ? pl.onMs : pl.offMs;
+    if (ahora - ledUltimoMs >= espera) {
+      ledUltimoMs  = ahora;
+      ledEncendido = !ledEncendido;
+      escribirLedInterno(ledEncendido ? INTENSIDAD[nr] : 0);
+    }
+  }
 }
 
 // Patron de alerta de fallo: tres rafagas cortas en los seis motores a la vez.
@@ -164,8 +223,10 @@ static void actualizarMotores() {
 static void patronDeFallo() {
   for (uint8_t r = 0; r < 3; r++) {
     for (uint8_t i = 0; i < N_MOTORES; i++) escribirMotor(i, 255);
+    escribirLedInterno(255);
     delay(90);
     for (uint8_t i = 0; i < N_MOTORES; i++) escribirMotor(i, 0);
+    escribirLedInterno(0);
     delay(110);
   }
 }
@@ -272,6 +333,7 @@ void setup() {
   for (uint8_t i = 0; i < N_MOTORES; i++) {
     ledcAttach(PIN_MOTOR[i], PWM_HZ, PWM_BITS);
   }
+  ledcAttach(PIN_LED_INTERNO, PWM_HZ, PWM_BITS);
   irANeutro();
 
   Serial.println();
@@ -378,6 +440,20 @@ void loop() {
                   (unsigned long)cntRecibidos, cntPerdidos, cntFueraDeOrden,
                   (unsigned long)cntInvalidos);
     for (uint8_t i = 0; i < N_MOTORES; i++) Serial.print(SIMBOLO[nivel[i]]);
+    Serial.printf(" | led=%s", SIMBOLO[nivelResumen()]);
+
+    // Nombrar los sectores activos: con seis posiciones, contar a mano en la
+    // terminal es justo donde se cuelan los errores de diagnostico.
+    Serial.print(" | ");
+    bool alguno = false;
+    for (uint8_t i = 0; i < N_MOTORES; i++) {
+      if (nivel[i] == NIV_APAGADO) continue;
+      if (alguno) Serial.print(",");
+      Serial.printf("%s=%u", NOMBRE[i], nivel[i]);
+      alguno = true;
+    }
+    if (!alguno) Serial.print("sin sectores activos");
+
     Serial.printf(" | %s\n", enFailsafe ? "FAILSAFE" : "activo");
   }
 }
