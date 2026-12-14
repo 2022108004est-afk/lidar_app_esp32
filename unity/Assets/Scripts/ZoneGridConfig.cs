@@ -21,29 +21,65 @@ namespace PuenteLidar
                  "Con 1 se descartan los píxeles donde el sensor no midió bien.")]
         public byte minConfidence;
 
-        [Tooltip("Fracción mínima de píxeles válidos para que la zona tenga dato. " +
-                 "Por debajo se reporta 0xFFFF (sin dato), que no es lo mismo que lejos.")]
-        [Range(0f, 1f)] public float minValidFraction;
-
-        [Tooltip("Percentil que representa a la zona. 0.10 conserva 'lo más cercano' " +
+        [Tooltip("Percentil que representa a la zona. 0.05 conserva 'lo más cercano' " +
                  "pero resiste outliers; el mínimo crudo lo arruina un solo píxel.")]
         [Range(0f, 0.5f)] public float percentile;
 
-        [Tooltip("Distancia mínima en mm. Por debajo el sensor no resuelve.")]
+        [Tooltip("Piso de la franja útil, en METROS SOBRE EL SUELO. Por debajo " +
+                 "están las piernas y el suelo, que el bastón ya cubre.")]
+        public float bandLowM;
+
+        [Tooltip("Techo de la franja útil, en metros sobre el suelo. Por encima " +
+                 "hay techos y cielo: obstáculos que no lo son.")]
+        public float bandHighM;
+
+        [Tooltip("Altura a la que va montado el teléfono sobre el pecho, en metros. " +
+                 "Se calibra midiendo con cinta; de esto depende que las bandas " +
+                 "caigan donde dicen que caen.")]
+        public float cameraHeightM;
+
+        [Tooltip("Muestras válidas mínimas para que una zona tenga dato. Es un " +
+                 "conteo absoluto y no una fracción porque, con bandas métricas, " +
+                 "cuántos píxeles caen en la banda depende de la geometría.")]
+        public int minMuestras;
+
+        [Tooltip("Por debajo de esto el píxel SE DESCARTA, no se acota. Con el teléfono en el pecho, lo que está a menos de 30 cm suele ser la propia ropa o el bastón: acotarlo dejaría los motores en alarma permanente.")]
         public int minMm;
 
         [Tooltip("Distancia máxima en mm. El LiDAR del iPhone rinde hasta ~5 m.")]
         public int maxMm;
 
+        /// <summary>
+        /// Arco periférico de 6 sectores de oreja a oreja, a la altura de la
+        /// cabeza.
+        ///
+        /// Seis y no doce porque los actuadores van sobre la piel: con más
+        /// puntos, el tacto deja de distinguir una posición de otra y la
+        /// resolución extra se pierde antes de llegar a la persona.
+        ///
+        /// Una sola fila: la franja de 1,05 a 1,50 m cubre pecho y cabeza
+        /// según la estatura, y es lo único que los seis motores pueden
+        /// comunicar. Más filas darían datos que la piel no sabe leer.
+        ///
+        /// La banda se mide en METROS SOBRE EL SUELO, no en fracción de
+        /// imagen. La diferencia no es cosmética: una franja fija de píxeles
+        /// es un cono, no una losa — a 1 m abarca ±16 cm de alto y a 3 m
+        /// ±47 cm — y además barre hacia arriba y abajo cada vez que la
+        /// persona se inclina. Con la banda métrica, el cabeceo de la cámara
+        /// se compensa y "1,20 m del suelo" siempre es eso.
+        /// </summary>
         public static ZoneGridConfig Default => new ZoneGridConfig
         {
-            cols = 4,
-            rows = 3,
+            cols = 6,
+            rows = 1,
             minConfidence = 1,
-            minValidFraction = 0.05f,
-            percentile = 0.10f,
-            minMm = 200,
-            maxMm = 5000,
+            percentile = 0.05f,
+            bandLowM = 1.05f,
+            bandHighM = 1.50f,
+            cameraHeightM = 1.25f,
+            minMuestras = 48,
+            minMm = 300,
+            maxMm = 3000,
         };
 
         public int ZoneCount => cols * rows;
@@ -59,6 +95,12 @@ namespace PuenteLidar
                     "maxMm no puede pasar de 65534: 0xFFFF está reservado para 'sin dato'.");
             if (percentile < 0f || percentile > 1f)
                 throw new ArgumentException("percentile debe estar en [0, 1].");
+            if (bandHighM - bandLowM <= 0f)
+                throw new ArgumentException("Se requiere bandLowM < bandHighM.");
+            if (cameraHeightM <= 0f)
+                throw new ArgumentException("cameraHeightM debe ser positiva.");
+            if (minMuestras < 1)
+                throw new ArgumentException("minMuestras debe ser al menos 1.");
         }
     }
 }

@@ -33,16 +33,29 @@ namespace PuenteLidar
         /// Reduce un frame completo. <paramref name="outZones"/> se sobrescribe
         /// y debe tener al menos ZoneCount elementos.
         ///
-        /// Orden de salida: fila superior de izquierda a derecha, luego la media,
-        /// luego la inferior; tal como las ve la cámara.
+        /// Orden de salida: fila por fila de arriba hacia abajo, y dentro de
+        /// cada fila de izquierda a derecha, tal como las ve la cámara. Con la
+        /// configuración por defecto (6x1) eso es un solo arco horizontal.
+        ///
+        /// Solo se mira la franja vertical [bandTop, bandBottom]. El resto del
+        /// mapa ni se recorre.
         /// </summary>
         /// <param name="depthMeters">Profundidad en metros, fila por fila.</param>
         /// <param name="confidence">Confianza 0/1/2, misma geometría que la profundidad.</param>
+        /// <param name="pitchRad">
+        /// Cabeceo de la cámara respecto de la horizontal, en radianes y
+        /// positivo hacia arriba. ARKit alinea el mundo con la gravedad, así
+        /// que sale del transform. Es lo que hace que la banda no se mueva
+        /// cuando la persona se inclina.
+        /// </param>
+        /// <param name="vFovRad">Campo de visión vertical de la cámara, en radianes.</param>
         public void Reduce(
             float[] depthMeters,
             byte[] confidence,
             int width,
             int height,
+            float pitchRad,
+            float vFovRad,
             ushort[] outZones)
         {
             if (depthMeters == null) throw new ArgumentNullException(nameof(depthMeters));
@@ -55,39 +68,49 @@ namespace PuenteLidar
             if (outZones.Length < _cfg.ZoneCount)
                 throw new ArgumentException($"outZones necesita {_cfg.ZoneCount} elementos.");
 
-            // El buffer más grande posible es una celda entera. Crece una vez
-            // y después se reutiliza sin asignar.
-            int maxCelda = ((width + _cfg.cols - 1) / _cfg.cols)
-                         * ((height + _cfg.rows - 1) / _cfg.rows);
+            // El buffer más grande posible es una columna entera: con bandas
+            // métricas, cuántos píxeles de la columna caen en la banda depende
+            // de la geometría, así que no hay una celda de tamaño fijo.
+            int maxCelda = ((width + _cfg.cols - 1) / _cfg.cols) * height;
             if (_muestras.Length < maxCelda) _muestras = new float[maxCelda];
+
+            // tan(vfov/2) convierte la fila del píxel en un ángulo de
+            // elevación respecto del eje de la cámara.
+            float tanMitadV = MathF.Tan(vFovRad * 0.5f);
+            float altoBanda = (_cfg.bandHighM - _cfg.bandLowM) / _cfg.rows;
 
             for (int fila = 0; fila < _cfg.rows; fila++)
             {
-                // División entera repartida: tolera tamaños no divisibles
-                // (256x192 sí divide en 4x3, pero no conviene depender de ello).
-                int y0 = fila * height / _cfg.rows;
-                int y1 = (fila + 1) * height / _cfg.rows;
+                float yBajo = _cfg.bandLowM + fila * altoBanda;
+                float yAlto = yBajo + altoBanda;
 
                 for (int col = 0; col < _cfg.cols; col++)
                 {
                     int x0 = col * width / _cfg.cols;
                     int x1 = (col + 1) * width / _cfg.cols;
 
-                    outZones[fila * _cfg.cols + col] =
-                        ReducirCelda(depthMeters, confidence, width, x0, x1, y0, y1);
+                    outZones[fila * _cfg.cols + col] = ReducirCelda(
+                        depthMeters, confidence, width, height,
+                        x0, x1, yBajo, yAlto, pitchRad, tanMitadV);
                 }
             }
         }
 
         ushort ReducirCelda(
-            float[] depth, byte[] conf, int width,
-            int x0, int x1, int y0, int y1)
+            float[] depth, byte[] conf, int width, int height,
+            int x0, int x1, float yBajo, float yAlto,
+            float pitchRad, float tanMitadV)
         {
-            int total = (x1 - x0) * (y1 - y0);
             int n = 0;
 
-            for (int y = y0; y < y1; y++)
+            for (int y = 0; y < height; y++)
             {
+                // Elevación del píxel respecto del eje óptico. y=0 es la fila
+                // de arriba, de ahí el signo.
+                float t = 1f - 2f * (y + 0.5f) / height;
+                float elev = MathF.Atan(t * tanMitadV);
+                float senTotal = MathF.Sin(pitchRad + elev);
+
                 int fila = y * width;
                 for (int x = x0; x < x1; x++)
                 {
@@ -100,11 +123,21 @@ namespace PuenteLidar
                     // cualquier comparación con NaN es falsa.
                     if (!(m > 0f) || float.IsInfinity(m)) continue;
 
+                    // Lo que está pegado al sensor se descarta, no se acota:
+                    // con el teléfono en el pecho casi siempre es la propia
+                    // ropa o el bastón, y acotarlo dejaría los motores en
+                    // alarma permanente.
+                    if (m * 1000f < _cfg.minMm) continue;
+
+                    // Altura real sobre el suelo del punto medido.
+                    float altura = _cfg.cameraHeightM + m * senTotal;
+                    if (altura < yBajo || altura >= yAlto) continue;
+
                     _muestras[n++] = m;
                 }
             }
 
-            if (total == 0 || n < Math.Max(1, (int)(total * _cfg.minValidFraction)))
+            if (n < _cfg.minMuestras)
                 return SinDato;
 
             Array.Sort(_muestras, 0, n);
@@ -113,12 +146,12 @@ namespace PuenteLidar
             if (idx < 0) idx = 0;
             else if (idx >= n) idx = n - 1;
 
-            // Acotar en lugar de invalidar: "hay algo pegado al sensor" es
-            // información accionable, y "más lejos que el alcance" equivale
-            // a "despejado" para el actuador.
+            // Por arriba se acota en lugar de descartar: "más lejos que el
+            // alcance" equivale a despejado, y descartarlo reportaría SIN_DATO
+            // —"no sé"— en un pasillo vacío, que el ESP32 trata distinto y con
+            // razón.
             int mm = (int)MathF.Round(_muestras[idx] * 1000f);
-            if (mm < _cfg.minMm) mm = _cfg.minMm;
-            else if (mm > _cfg.maxMm) mm = _cfg.maxMm;
+            if (mm > _cfg.maxMm) mm = _cfg.maxMm;
 
             return (ushort)mm;
         }

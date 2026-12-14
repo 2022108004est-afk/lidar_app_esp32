@@ -12,7 +12,7 @@ namespace PuenteLidar
     /// </summary>
     public static class Protocolo
     {
-        public const byte Version = 0x01;
+        public const byte Version = 0x02;
 
         /// <summary>Puerto donde escucha el ESP32 (sondas y telemetría).</summary>
         public const int PuertoEsp32 = 50000;
@@ -26,9 +26,23 @@ namespace PuenteLidar
         /// <summary>Respuesta del ESP32 a una sonda.</summary>
         public static readonly byte[] RespuestaSonda = { (byte)'E', (byte)'S', (byte)'P', (byte)'3' };
 
-        public const int MaxZonas = 12;
-        public const int TamTelemetria = 4 + 2 * MaxZonas;  // 28
+        public const int NMotores = 6;
+        public const int TamTelemetria = 4 + NMotores;  // 10
         public const int TamEstado = 12;
+
+        /// <summary>
+        /// Lo que se le pide a cada motor. El teléfono decide QUÉ comunicar y
+        /// el ESP32 decide CÓMO se siente: el ritmo lo genera él con millis(),
+        /// así la vibración no tiembla cuando un datagrama llega tarde.
+        /// </summary>
+        public enum Nivel : byte
+        {
+            Apagado      = 0,
+            Aviso        = 1,   // 2-3 m: pulsos lentos
+            Cuidado      = 2,   // 1-2 m: pulsos rápidos
+            Peligro      = 3,   // <1 m: vibración continua
+            CaminoLibre  = 4,   // modo brújula: por aquí hay espacio
+        }
 
         [Flags]
         public enum Banderas : byte
@@ -49,27 +63,26 @@ namespace PuenteLidar
 
         /// <summary>
         /// Escribe un datagrama de telemetría en <paramref name="dst"/>.
-        /// Las zonas que falten respecto de MaxZonas se rellenan con "sin dato",
-        /// así el tamaño es siempre fijo y el firmware no necesita ramificar.
+        /// Los motores que falten respecto de NMotores quedan apagados, así el
+        /// tamaño es siempre fijo y el firmware no necesita ramificar.
         /// </summary>
         public static void EscribirTelemetria(
-            byte[] dst, ushort seq, Banderas banderas, ushort[] zonas, int nZonas)
+            byte[] dst, ushort seq, Banderas banderas, byte[] niveles, int nMotores)
         {
             if (dst == null || dst.Length < TamTelemetria)
                 throw new ArgumentException($"dst necesita {TamTelemetria} bytes.");
-            if (nZonas > MaxZonas)
-                throw new ArgumentException($"Como máximo {MaxZonas} zonas caben en el datagrama.");
+            if (nMotores > NMotores)
+                throw new ArgumentException($"Como máximo {NMotores} motores caben en el datagrama.");
 
             dst[0] = Version;
             dst[1] = (byte)banderas;
             dst[2] = (byte)(seq & 0xFF);
             dst[3] = (byte)(seq >> 8);
 
-            for (int i = 0; i < MaxZonas; i++)
+            for (int i = 0; i < NMotores; i++)
             {
-                ushort v = i < nZonas ? zonas[i] : DepthZones.SinDato;
-                dst[4 + i * 2]     = (byte)(v & 0xFF);
-                dst[4 + i * 2 + 1] = (byte)(v >> 8);
+                byte v = i < nMotores ? niveles[i] : (byte)Nivel.Apagado;
+                dst[4 + i] = v > (byte)Nivel.CaminoLibre ? (byte)Nivel.Apagado : v;
             }
         }
 

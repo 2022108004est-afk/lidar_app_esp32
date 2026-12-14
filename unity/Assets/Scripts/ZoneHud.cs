@@ -52,6 +52,30 @@ namespace PuenteLidar
         /// que el número para poder leer la grilla de un vistazo mientras se
         /// mueve el teléfono.
         /// </summary>
+        static Color ColorNivel(byte n)
+        {
+            switch (n)
+            {
+                case (byte)Protocolo.Nivel.Peligro:     return new Color(0.85f, 0.15f, 0.15f);
+                case (byte)Protocolo.Nivel.Cuidado:     return new Color(0.90f, 0.45f, 0.10f);
+                case (byte)Protocolo.Nivel.Aviso:       return new Color(0.85f, 0.75f, 0.15f);
+                case (byte)Protocolo.Nivel.CaminoLibre: return new Color(0.20f, 0.55f, 0.85f);
+                default:                                return new Color(0.18f, 0.18f, 0.18f);
+            }
+        }
+
+        static string EtiquetaNivel(byte n)
+        {
+            switch (n)
+            {
+                case (byte)Protocolo.Nivel.Peligro:     return "###";
+                case (byte)Protocolo.Nivel.Cuidado:     return "||";
+                case (byte)Protocolo.Nivel.Aviso:       return "·";
+                case (byte)Protocolo.Nivel.CaminoLibre: return "~";
+                default:                                return "";
+            }
+        }
+
         Color ColorZona(ushort mm)
         {
             if (mm == DepthZones.SinDato) return new Color(0.35f, 0.35f, 0.38f, 0.85f);
@@ -95,7 +119,35 @@ namespace PuenteLidar
                 }
             }
 
-            int yInfo = y0 + g.rows * (lado + 2) + margen;
+            // Debajo de las distancias, lo que de verdad sale por el cable:
+            // el nivel de cada motor. Es lo único que recibe el ESP32, así que
+            // si el HUD muestra distancias razonables pero la fila de abajo
+            // está apagada, el problema está en la priorización y no en el
+            // LiDAR.
+            var niveles = _puente.NivelesMotor;
+            int yArco = y0 + g.rows * (lado + 2) + margen;
+
+            if (niveles != null)
+            {
+                GUI.Label(new Rect(x0, yArco, 400 * _escala, 20 * _escala),
+                    "motores (izquierda → derecha)", _texto);
+                yArco += 20 * _escala;
+
+                for (int i = 0; i < niveles.Length; i++)
+                {
+                    var r = new Rect(x0 + i * (lado + 2), yArco, lado, lado / 2);
+
+                    var prev = GUI.color;
+                    GUI.color = ColorNivel(niveles[i]);
+                    GUI.DrawTexture(r, _px);
+                    GUI.color = prev;
+
+                    GUI.Label(r, EtiquetaNivel(niveles[i]), _celda);
+                }
+                yArco += lado / 2 + margen;
+            }
+
+            int yInfo = yArco;
             GUI.Label(new Rect(x0, yInfo, 700 * _escala, 22 * _escala),
                 $"ESP32: {_puente.Destino}", _texto);
             yInfo += 18 * _escala;

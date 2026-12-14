@@ -1,8 +1,9 @@
 # Puente LiDAR-ESP32
 
-Una app hecha en Unity lee el escáner LiDAR de un iPhone 15 Pro Max, reduce el
-mapa de profundidad a 12 distancias y las envía por UDP a un ESP32-C3 mini que
-acciona actuadores.
+Una app hecha en Unity lee el escáner LiDAR de un iPhone 15 Pro Max, recorta la
+franja que va de 1,05 a 1,50 m de altura, la reduce a 6 sectores en arco de
+oreja a oreja y envía por UDP un nivel de alerta por sector. Un ESP32 los
+traduce a seis motores de vibración.
 
 Documento de diseño: <https://claude.ai/code/artifact/74223786-ee1c-4134-a1f5-74455de7f7b5>
 Contrato de red: [`docs/protocolo.md`](docs/protocolo.md)
@@ -115,7 +116,7 @@ Escenas disponibles: `estatico`, `acercarse`, `barrido`, `ruido`.
 
 1. Copiar `unity/Assets/` dentro del `Assets/` del proyecto de Unity.
 2. **Probar la lógica sin teléfono**: menú `PuenteLidar > Probar DepthZones`.
-   Son 11 pruebas sobre datos sintéticos y corren en el editor, en Windows, en
+   Son 25 pruebas sobre datos sintéticos y corren en el editor, en Windows, en
    un segundo. Acá se ajustan los umbrales, no en el teléfono.
 3. En la escena: AR Session, XR Origin con AR Camera. Agregar
    **AROcclusionManager** a la AR Camera, y `LidarBridge` + `ZoneHud` a un
@@ -145,20 +146,21 @@ el permiso de red local? ¿hay aislamiento de clientes en el WiFi?
 ```
 unity/Assets/
   Scripts/
-    ZoneGridConfig.cs   parametros de la reduccion
-    DepthZones.cs       FUNCION PURA: profundidad -> 12 distancias
+    ZoneGridConfig.cs   parametros de la reduccion y de la banda de altura
+    DepthZones.cs       FUNCION PURA: profundidad -> 6 distancias
+    Priorizador.cs      FUNCION PURA: distancias -> nivel por motor
     Protocolo.cs        formato de los datagramas
     UdpLink.cs          socket, descubrimiento, envio y estado
     LidarBridge.cs      AR Foundation -> reduccion -> red
     ZoneHud.cs          HUD de depuracion en pantalla
   Editor/
     IosPostProcess.cs   inyecta el permiso de red local en Info.plist
-    DepthZonesSelfTest.cs  11 pruebas, menu PuenteLidar
+    DepthZonesSelfTest.cs  25 pruebas, menu PuenteLidar
 
 firmware/
   platformio.ini        tres entornos de placa
   src/config.h.ejemplo  credenciales y timeout (copiar a config.h)
-  src/main.cpp          receptor UDP, orden, failsafe, actuadores
+  src/main.cpp          receptor UDP, orden, failsafe, patrones de vibracion
 
 tools/
   protocolo.py          definicion compartida del formato
@@ -170,8 +172,8 @@ docs/protocolo.md       el contrato entre las tres implementaciones
 
 ## Dos decisiones que conviene no deshacer
 
-**`DepthZones` no conoce Unity, ni AR Foundation, ni la red.** Entra un arreglo
-de profundidad y uno de confianza, sale un arreglo de 12 enteros. Esa pureza es
+**`DepthZones` y `Priorizador` no conocen Unity, ni AR Foundation, ni la red.**
+Entra un arreglo de profundidad y uno de confianza, sale un nivel por motor. Esa pureza es
 lo único que permite probar la lógica en Windows en un segundo, en lugar de
 veinte minutos por vuelta a la nube. Si algún día necesita el `Time.deltaTime`
 o un socket, es señal de que la responsabilidad va en otra clase.

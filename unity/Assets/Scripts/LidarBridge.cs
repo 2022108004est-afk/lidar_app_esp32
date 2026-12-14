@@ -21,8 +21,17 @@ namespace PuenteLidar
         [SerializeField] AROcclusionManager _occlusion;
         [SerializeField] ARSession _session;
 
+        [Tooltip("AR Camera. Si se deja vacío se usa Camera.main. De su FOV y " +
+                 "su cabeceo dependen las bandas de altura.")]
+        [SerializeField] Camera _camara;
+
         [Header("Reducción")]
         [SerializeField] ZoneGridConfig _grid = ZoneGridConfig.Default;
+
+        [Header("Priorización")]
+        [Tooltip("Umbrales de los niveles, histéresis y cuántos motores pueden " +
+                 "vibrar a la vez. Es lo que más se ajusta en pruebas reales.")]
+        [SerializeField] PrioridadConfig _prioridad = PrioridadConfig.Default;
 
         [Header("Envío")]
         [Tooltip("Frecuencia de envío. El LiDAR da ~30-60 Hz; 20 alcanza de sobra " +
@@ -30,20 +39,24 @@ namespace PuenteLidar
         [Range(1, 60)] [SerializeField] int _hz = 20;
 
         DepthZones _reductor;
+        Priorizador _prioridad_;
         UdpLink _link;
 
         readonly byte[] _datagrama = new byte[Protocolo.TamTelemetria];
         ushort[] _zonas;
+        byte[] _niveles;
         float[] _depth = Array.Empty<float>();
         byte[]  _conf  = Array.Empty<byte>();
 
         ushort _seq;
         double _ultimoEnvio = -999;
+        double _ultimoReduce = -999;
 
         // --- Telemetría local, para el HUD -------------------------------
         public int AnchoDepth { get; private set; }
         public int AltoDepth { get; private set; }
         public ushort[] Zonas => _zonas;
+        public byte[] NivelesMotor => _niveles;
         public ZoneGridConfig Grid => _grid;
         public bool Conectado => _link != null && _link.Conectado;
         public string Destino => _link?.Esp32?.ToString() ?? "buscando…";
@@ -107,6 +120,9 @@ namespace PuenteLidar
             _reductor = new DepthZones(_grid);
             _zonas = new ushort[_reductor.ZoneCount];
             for (int i = 0; i < _zonas.Length; i++) _zonas[i] = DepthZones.SinDato;
+
+            _prioridad_ = new Priorizador(Protocolo.NMotores, _prioridad);
+            _niveles = new byte[Protocolo.NMotores];
 
             // La pantalla tiene que quedarse encendida: la sesión de AR muere
             // si el teléfono se bloquea, y con ella el enlace.
@@ -210,23 +226,34 @@ namespace PuenteLidar
             if (_session != null && ARSession.state == ARSessionState.SessionTracking)
                 banderas |= Protocolo.Banderas.TrackingOk;
 
+            float dt = (float)(ahora - _ultimoReduce);
+            _ultimoReduce = ahora;
+
             if (LeerProfundidad())
             {
-                _reductor.Reduce(_depth, _conf, AnchoDepth, AltoDepth, _zonas);
+                _reductor.Reduce(_depth, _conf, AnchoDepth, AltoDepth,
+                                 CabeceoRad(), FovVerticalRad(), _zonas);
                 banderas |= Protocolo.Banderas.DepthValido;
                 if (!banderas.HasFlag(Protocolo.Banderas.TrackingOk))
                     banderas |= Protocolo.Banderas.Degradado;
+
+                var n = _prioridad_.Niveles(_zonas, dt);
+                Array.Copy(n, _niveles, _niveles.Length);
             }
             else
             {
-                // Sin profundidad no se inventan distancias: todas sin dato.
+                // Sin profundidad no se inventan distancias ni niveles. Y se
+                // reinicia el suavizado: al volver, el pasado ya no describe
+                // lo que hay delante.
                 for (int i = 0; i < _zonas.Length; i++) _zonas[i] = DepthZones.SinDato;
+                for (int i = 0; i < _niveles.Length; i++) _niveles[i] = 0;
+                _prioridad_.Reiniciar();
             }
 
             // El datagrama se envía SIEMPRE, incluso sin datos válidos. Es lo que
             // mantiene vivo el watchdog del ESP32 y le dice, por las banderas,
             // que estamos acá pero sin medición; distinto de que nos hayamos ido.
-            Protocolo.EscribirTelemetria(_datagrama, _seq, banderas, _zonas, _zonas.Length);
+            Protocolo.EscribirTelemetria(_datagrama, _seq, banderas, _niveles, _niveles.Length);
             unchecked { _seq++; }
 
             if (_link != null && _link.EnviarTelemetria(_datagrama, _datagrama.Length))
@@ -284,6 +311,32 @@ namespace PuenteLidar
 
         // Las dos copias respetan rowStride: no se puede asumir que las filas
         // vengan pegadas, y asumirlo produce una imagen cortada en diagonal.
+        /// <summary>
+        /// Cabeceo de la cámara respecto de la horizontal, en radianes y
+        /// positivo hacia arriba.
+        ///
+        /// ARKit alinea el mundo con la gravedad, así que la componente Y del
+        /// vector hacia adelante basta y no hace falta desenredar ángulos de
+        /// Euler, que además saltan en los polos.
+        /// </summary>
+        float CabeceoRad()
+        {
+            Vector3 adelante = transform.forward;
+            return Mathf.Asin(Mathf.Clamp(adelante.y, -1f, 1f));
+        }
+
+        /// <summary>
+        /// FOV vertical de la cámara en radianes. Se asume que el mapa de
+        /// profundidad cubre el mismo campo que la imagen de color, que es
+        /// como lo entrega ARKit.
+        /// </summary>
+        float FovVerticalRad()
+        {
+            var cam = _camara != null ? _camara : Camera.main;
+            float grados = cam != null ? cam.fieldOfView : 60f;
+            return grados * Mathf.Deg2Rad;
+        }
+
         static void CopiarFloats(XRCpuImage.Plane plano, int w, int h, ref float[] dst)
         {
             int n = w * h;
