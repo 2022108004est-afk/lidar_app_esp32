@@ -8,6 +8,12 @@
 // Si vas a publicar el repositorio, saca este archivo del control de versiones
 // y deja solo un config.h.ejemplo.
 
+// Modo SoftAP (1): el ESP32 crea su propia red WiFi 2.4 GHz dedicada.
+// Poner en 0 para conectarse como cliente a una red existente.
+#define WIFI_MODO_AP 1
+#define AP_SSID      "PuenteLiDAR"
+#define AP_PASS      "12345678"
+
 #define WIFI_SSID  "CAMBIAR"
 #define WIFI_PASS  "CAMBIAR"
 

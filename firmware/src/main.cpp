@@ -129,25 +129,32 @@ static uint32_t motorUltimoMs[N_MOTORES];
 #ifndef PIN_LED_INTERNO
   #ifdef LED_BUILTIN
     #define PIN_LED_INTERNO LED_BUILTIN
+  #elif defined(CONFIG_IDF_TARGET_ESP32C3)
+    #define PIN_LED_INTERNO 8     // LED interno habitual en placas ESP32-C3 (evita chocar con GPIO2)
   #else
     #define PIN_LED_INTERNO 2     // GPIO2 en la mayoria de las DevKit clasicas
   #endif
 #endif
 
-// Va por PWM igual que los motores, no por digitalWrite: si no, el LED no
-// probaria el mismo camino que la salida real y la intensidad del nivel
-// "camino libre" (90 de 255) no se distinguiria de las alertas.
-#ifndef PWM_CANAL_LED
-  #define PWM_CANAL_LED PIN_LED_INTERNO
-#endif
+// Brillo PWM del LED interno: a diferencia de la piel, el ojo si distingue
+// intensidad, asi que en banco combina ritmo mas rapido + mayor brillo PWM
+// conforme el obstaculo se acerca.
+static const uint8_t LED_INTENSIDAD[NIV_MAX + 1] = {
+  0,    // apagado (> 3 m)
+  50,   // aviso (2-3 m): pulso lento + brillo suave
+  140,  // cuidado (1-2 m): pulso rapido + brillo medio
+  255,  // peligro (< 1 m): continuo + brillo maximo
+  90,   // camino libre: latido suave
+};
 
-static bool     ledEncendido = false;
-static uint8_t  ledDuty      = 0;
-static uint32_t ledUltimoMs  = 0;
+static bool     ledDisponible = true;
+static bool     ledEncendido  = false;
+static uint8_t  ledDuty       = 0;
+static uint32_t ledUltimoMs   = 0;
 
 static void escribirLedInterno(uint8_t duty) {
   ledDuty = duty;
-  ledcWrite(PIN_LED_INTERNO, duty);
+  if (ledDisponible) ledcWrite(PIN_LED_INTERNO, duty);
 }
 
 static void escribirMotor(uint8_t i, uint8_t duty) {
@@ -189,7 +196,7 @@ static void aplicarNiveles(const uint8_t* n, uint8_t flags) {
   }
 
   for (uint8_t i = 0; i < N_MOTORES; i++) {
-    nivel[i] = n[i] > NIV_MAX ? NIV_APAGADO : n[i];
+    nivel[i] = n[i] > NIV_MAX ? (uint8_t)NIV_APAGADO : n[i];
   }
 }
 
@@ -231,7 +238,7 @@ static void actualizarMotores() {
   if (nr == NIV_APAGADO) {
     if (ledEncendido) { ledEncendido = false; escribirLedInterno(0); }
   } else if (pl.offMs == 0) {
-    uint8_t objetivo = INTENSIDAD[nr];
+    uint8_t objetivo = LED_INTENSIDAD[nr];
     if (!ledEncendido || ledDuty != objetivo) {
       ledEncendido = true;
       escribirLedInterno(objetivo);
@@ -241,7 +248,7 @@ static void actualizarMotores() {
     if (ahora - ledUltimoMs >= espera) {
       ledUltimoMs  = ahora;
       ledEncendido = !ledEncendido;
-      escribirLedInterno(ledEncendido ? INTENSIDAD[nr] : 0);
+      escribirLedInterno(ledEncendido ? LED_INTENSIDAD[nr] : 0);
     }
   }
 }
@@ -356,6 +363,16 @@ static void enviarEstado() {
   udp.endPacket();
 }
 
+#ifndef WIFI_MODO_AP
+  #define WIFI_MODO_AP 0
+#endif
+#ifndef AP_SSID
+  #define AP_SSID "PuenteLiDAR"
+#endif
+#ifndef AP_PASS
+  #define AP_PASS "12345678"
+#endif
+
 // -------------------------------------------------------------------- setup
 
 void setup() {
@@ -364,13 +381,24 @@ void setup() {
 
   for (uint8_t i = 0; i < N_MOTORES; i++) {
     ledcAttach(PIN_MOTOR[i], PWM_HZ, PWM_BITS);
+    if (PIN_MOTOR[i] == PIN_LED_INTERNO) ledDisponible = false;
   }
-  ledcAttach(PIN_LED_INTERNO, PWM_HZ, PWM_BITS);
+  if (ledDisponible) ledcAttach(PIN_LED_INTERNO, PWM_HZ, PWM_BITS);
   irANeutro();
 
   Serial.println();
   Serial.println("=== Puente LiDAR-ESP32 · 6 motores ===");
 
+#if WIFI_MODO_AP
+  // Punto de acceso dedicado en 2.4 GHz: cero aislamiento de clientes, sin
+  // depender de routers ni del hotspot del iPhone.
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  delay(100);
+  Serial.printf("Modo AP activo. Red: \"%s\" · Clave: \"%s\" · IP: ",
+                AP_SSID, AP_PASS);
+  Serial.println(WiFi.softAPIP());
+#else
   // Diagnostico de WiFi antes de intentar conectar. Existe porque "Sin WiFi"
   // no dice POR QUE: si la red no aparece en este listado, es alcance o
   // banda, no la contrasena. Si aparece con cifrado WPA3, el ESP32 clasico
@@ -382,9 +410,9 @@ void setup() {
   for (int i = 0; i < redes; i++) {
     bool esLaNuestra = WiFi.SSID(i) == WIFI_SSID;
     if (esLaNuestra) vistaRed = true;
-    Serial.printf("  %s%-24s  rssi=%4d dBm  %s\n",
+    Serial.printf("  %s%-24s  rssi=%4ld dBm  %s\n",
                   esLaNuestra ? "-> " : "   ",
-                  WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                  WiFi.SSID(i).c_str(), (long)WiFi.RSSI(i),
                   WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "abierta" : "cifrada");
   }
   if (!vistaRed) {
@@ -393,17 +421,12 @@ void setup() {
   }
   WiFi.scanDelete();
 
-  // Reintenta indefinidamente en lugar de rendirse. Sin laptop ni monitor
-  // serie en la demo, un solo intento fallido (el hotspot que tarda un
-  // segundo de mas en estar listo, un roaming momentaneo) dejaria la placa
-  // sorda para siempre: sin esto, el unico arreglo seria un power-cycle a
-  // mano en mitad de la presentacion. Mientras reintenta, los motores ya
-  // estan en neutro (irANeutro corrio antes), asi que no hay riesgo en
-  // esperar.
+  // Reintenta indefinidamente en lugar de rendirse.
   bool conectado = false;
   while (!conectado) {
     Serial.printf("Conectando a \"%s\"", WIFI_SSID);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    if (strlen(WIFI_PASS) > 0) WiFi.begin(WIFI_SSID, WIFI_PASS);
+    else WiFi.begin(WIFI_SSID);
 
     uint32_t t0 = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
@@ -415,10 +438,6 @@ void setup() {
     if (WiFi.status() == WL_CONNECTED) {
       conectado = true;
     } else {
-      // El codigo distingue clave incorrecta (4, WL_CONNECT_FAILED) de que
-      // la placa nunca llego a intentarlo (1, WL_NO_SSID_AVAIL) o de un
-      // corte a mitad de camino (5/6). Sin esto, las tres causas se ven
-      // identicas.
       Serial.printf("WiFi.status() = %d "
                     "(0 idle, 1 sin SSID, 3 conectado, 4 clave incorrecta, "
                     "5/6 desconectado). Reintentando...\n", WiFi.status());
@@ -426,11 +445,14 @@ void setup() {
   }
 
   Serial.print("Conectado. IP del ESP32: ");
-  Serial.println(WiFi.localIP());
+  Serial.print(WiFi.localIP());
+  Serial.print(" · Gateway: ");
+  Serial.println(WiFi.gatewayIP());
+#endif
 
   udp.begin(PUERTO_TELEMETRIA);
   Serial.printf("Escuchando UDP en el puerto %d\n", PUERTO_TELEMETRIA);
-  Serial.println("Esperando la sonda de descubrimiento de la app...");
+  Serial.println("Esperando la app...");
 
   ultimoPaqueteMs = millis();
 }
@@ -504,6 +526,37 @@ void loop() {
     ultimoEstadoMs = millis();
     enviarEstado();
 
+    if (enFailsafe) {
+#if WIFI_MODO_AP
+      if (WiFi.softAPgetStationNum() > 0) {
+        IPAddress ap = WiFi.softAPIP();
+        IPAddress bcast(ap[0], ap[1], ap[2], 255);
+        udp.beginPacket(bcast, PUERTO_APP);
+        udp.write((const uint8_t*)"ESP3", 4);
+        udp.endPacket();
+
+        // Anuncio unicast a las primeras IPs DHCP del SoftAP (192.168.4.2..5)
+        // para descubrimiento instantaneo incluso si iOS filtra broadcast.
+        for (uint8_t host = 2; host <= 5; host++) {
+          IPAddress dst(ap[0], ap[1], ap[2], host);
+          udp.beginPacket(dst, PUERTO_APP);
+          udp.write((const uint8_t*)"ESP3", 4);
+          udp.endPacket();
+        }
+      }
+#else
+      IPAddress gw = WiFi.gatewayIP();
+      if (gw != IPAddress(0, 0, 0, 0)) {
+        udp.beginPacket(gw, PUERTO_APP);
+        udp.write((const uint8_t*)"ESP3", 4);
+        udp.endPacket();
+      }
+      udp.beginPacket(IPAddress(255, 255, 255, 255), PUERTO_APP);
+      udp.write((const uint8_t*)"ESP3", 4);
+      udp.endPacket();
+#endif
+    }
+
     static const char* SIMBOLO[NIV_MAX + 1] = { " . ", " o ", " O ", "[#]", " ~ " };
     Serial.printf("rx=%lu perdidos=%u desorden=%u invalidos=%lu | ",
                   (unsigned long)cntRecibidos, cntPerdidos, cntFueraDeOrden,
@@ -523,6 +576,12 @@ void loop() {
     }
     if (!alguno) Serial.print("sin sectores activos");
 
+#if WIFI_MODO_AP
+    Serial.printf(" | clientes=%u | %s\n",
+                  WiFi.softAPgetStationNum(),
+                  enFailsafe ? "FAILSAFE" : "activo");
+#else
     Serial.printf(" | %s\n", enFailsafe ? "FAILSAFE" : "activo");
+#endif
   }
 }
