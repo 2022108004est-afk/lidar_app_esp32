@@ -13,6 +13,7 @@
 # Proyecto de Xcode que genera el build de iOS: es un artefacto, no fuente.
 [Ii]os[Bb]uild/
 *.ipa
+*.tar.gz
 *.dSYM.zip
 *.dSYM
 

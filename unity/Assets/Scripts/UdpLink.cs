@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
 namespace PuenteLidar
@@ -103,14 +106,55 @@ namespace PuenteLidar
 
         void EnviarSonda()
         {
+            EnviarA(new IPEndPoint(IPAddress.Broadcast, Protocolo.PuertoEsp32));
+
+            // 255.255.255.255 desde un socket atado a IPAddress.Any es ambiguo:
+            // si el teléfono tiene más de una interfaz activa (la celular que da
+            // el internet del hotspot, más la propia del hotspot donde está el
+            // ESP32), el sistema puede mandarla por la que no es y nunca llega,
+            // sin ningún error. La difusión dirigida de cada subred local (p.ej.
+            // 172.20.10.15 en vez de 255.255.255.255) sí tiene una ruta única,
+            // así que fuerza la interfaz correcta.
+            foreach (var destino in DireccionesDifusionLocal())
+                EnviarA(new IPEndPoint(destino, Protocolo.PuertoEsp32));
+        }
+
+        void EnviarA(IPEndPoint destino)
+        {
             try
             {
-                _socket.SendTo(Protocolo.Sonda,
-                    new IPEndPoint(IPAddress.Broadcast, Protocolo.PuertoEsp32));
+                _socket.SendTo(Protocolo.Sonda, destino);
             }
             catch (SocketException)
             {
-                // Sin red todavía, o difusión bloqueada. Se reintenta en 1 s.
+                // Sin red todavía, o difusión bloqueada en esa interfaz puntual.
+            }
+        }
+
+        static IEnumerable<IPAddress> DireccionesDifusionLocal()
+        {
+            foreach (var iface in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (iface.OperationalStatus != OperationalStatus.Up) continue;
+                if (iface.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                UnicastIPAddressInformation[] direcciones;
+                try { direcciones = iface.GetIPProperties().UnicastAddresses.ToArray(); }
+                catch (NetworkInformationException) { continue; }
+
+                foreach (var ua in direcciones)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (ua.IPv4Mask == null) continue;
+
+                    byte[] ip   = ua.Address.GetAddressBytes();
+                    byte[] mask = ua.IPv4Mask.GetAddressBytes();
+                    if (mask[0] == 0 && mask[1] == 0 && mask[2] == 0 && mask[3] == 0) continue;
+
+                    byte[] difusion = new byte[4];
+                    for (int i = 0; i < 4; i++) difusion[i] = (byte)(ip[i] | ~mask[i]);
+                    yield return new IPAddress(difusion);
+                }
             }
         }
 
