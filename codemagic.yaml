@@ -1,0 +1,65 @@
+# Proyecto de Xcode (Release en GitHub) -> IPA sin firmar en Mac mini M2.
+# Alternativa directa a GitHub Actions cuando las colas de macOS en GitHub
+# estan congestionadas. Usa el mismo puente-xcode.tar.gz ya subido al Release.
+
+workflows:
+  ipa-sin-firmar:
+    name: IPA sin firmar (xcodebuild)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        REPO: "2022108004est-afk/lidar_app_esp32"
+        XCODE_TAG: "xcode-1"
+    scripts:
+      - name: Bajar el proyecto de Xcode del release
+        script: |
+          set -euo pipefail
+          URL="https://github.com/${REPO}/releases/download/${XCODE_TAG}/puente-xcode.tar.gz"
+          echo "Descargando ${URL}"
+          curl -fL --retry 3 -o puente-xcode.tar.gz "${URL}"
+          ls -lh puente-xcode.tar.gz
+
+      - name: Desempaquetar
+        script: |
+          set -euo pipefail
+          mkdir -p proyecto
+          tar -xzf puente-xcode.tar.gz -C proyecto
+          test -d proyecto/Unity-iPhone.xcodeproj \
+            || { echo "No hay Unity-iPhone.xcodeproj en la raiz:"; ls -la proyecto; exit 1; }
+
+      - name: Compilar sin firmar
+        script: |
+          set -euo pipefail
+          cd proyecto
+          xcodebuild \
+            -project Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath salida \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Armar el IPA
+        script: |
+          set -euo pipefail
+          cd proyecto
+          APP=$(find salida/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          test -n "$APP" || { echo "xcodebuild no dejo ningun .app"; exit 1; }
+          echo "App: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          # Quitar la firma de Unity de frameworks anidados para que Sideloadly
+          # firme todo con el mismo Apple ID sin error 0xe8008001.
+          find Payload -name '_CodeSignature' -type d -print -exec rm -rf {} +
+          test -z "$(find Payload -name '_CodeSignature')" || { echo "quedaron firmas"; exit 1; }
+          zip -qry ../PuenteLidar-sin-firmar.ipa Payload
+          ls -lh ../PuenteLidar-sin-firmar.ipa
+
+    artifacts:
+      - PuenteLidar-sin-firmar.ipa
