@@ -25,15 +25,15 @@ on:
         required: true
         default: xcode-1
       runner:
-        description: 'Imagen de macOS. Las arm64 sufren congestion; macos-13 es Intel, otra cola.'
+        description: 'Imagen de macOS. Las arm64 sufren congestion; macos-15-intel usa otra cola.'
         required: false
-        default: macos-latest
+        default: macos-15-intel
         type: choice
         options:
-          - macos-latest
+          - macos-15-intel
           - macos-15
-          - macos-14
-          - macos-13
+          - macos-26
+          - macos-latest
 
 jobs:
   ipa:
