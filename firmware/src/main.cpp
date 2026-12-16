@@ -61,8 +61,11 @@ enum Estado : uint8_t {
 // INTENSIDAD y nada mas. El protocolo y la app no se enteran.
 // ===========================================================================
 
+// Pines del diseno de placa del companero (ver docs/placa.md): elige
+// GPIO32/33/25/26/27/14, todos ADC1/DAC sin rol de arranque, lejos de los
+// pines de PSRAM (16/17) que usaba la version anterior de este firmware.
 #ifndef PIN_MOTORES
-  #define PIN_MOTORES { 13, 14, 16, 17, 18, 19 }
+  #define PIN_MOTORES { 32, 33, 25, 26, 27, 14 }
 #endif
 
 static const uint8_t PIN_MOTOR[N_MOTORES] = PIN_MOTORES;
@@ -82,9 +85,24 @@ static const char* NOMBRE[N_MOTORES] = {
 #endif
 
 // Intensidad por nivel. La piel distingue mal 70 % de 80 %, asi que los tres
-// niveles de alerta van a fondo y lo que los diferencia es el ritmo. El modo
-// "camino libre" va mas suave a proposito: no avisa de un peligro, guia.
-static const uint8_t INTENSIDAD[NIV_MAX + 1] = { 0, 255, 255, 255, 90 };
+// niveles de alerta van al tope que el motor banca y lo que los diferencia es
+// el ritmo. El modo "camino libre" va mas suave a proposito: no avisa de un
+// peligro, guia.
+//
+// El tope no es 255. El ULN2803 cae ~0,9 V en saturacion, asi que de un riel
+// de 5 V el motor ve ~4 V. Con motores de 3 V (los de celular o un mando, que
+// es lo que se esta usando) eso es 33 % de sobretension si se sostiene, y
+// "peligro" es continuo mientras dure la alerta. MOTOR_PWM_MAX limita el duty
+// a ~75 % para que el promedio quede en ~3 V. Si el motor es de 5 V, definir
+// MOTOR_PWM_MAX en 255 en config.h.
+#ifndef MOTOR_PWM_MAX
+  #define MOTOR_PWM_MAX 191   // 75 % de 255, para motores de 3 V
+#endif
+
+static const uint8_t INTENSIDAD[NIV_MAX + 1] = {
+  0, MOTOR_PWM_MAX, MOTOR_PWM_MAX, MOTOR_PWM_MAX,
+  (uint8_t)(MOTOR_PWM_MAX * 90 / 255)   // "camino libre" guarda la misma proporcion
+};
 
 // Ritmo de cada nivel, en ms encendido / ms apagado. 0 en apagado significa
 // continuo.
@@ -338,22 +356,59 @@ void setup() {
 
   Serial.println();
   Serial.println("=== Puente LiDAR-ESP32 · 6 motores ===");
-  Serial.printf("Conectando a \"%s\"", WIFI_SSID);
 
+  // Diagnostico de WiFi antes de intentar conectar. Existe porque "Sin WiFi"
+  // no dice POR QUE: si la red no aparece en este listado, es alcance o
+  // banda, no la contrasena. Si aparece con cifrado WPA3, el ESP32 clasico
+  // no lo soporta (solo WPA/WPA2).
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
-    delay(300);
-    Serial.print('.');
+  Serial.println("Buscando redes...");
+  int redes = WiFi.scanNetworks();
+  bool vistaRed = false;
+  for (int i = 0; i < redes; i++) {
+    bool esLaNuestra = WiFi.SSID(i) == WIFI_SSID;
+    if (esLaNuestra) vistaRed = true;
+    Serial.printf("  %s%-24s  rssi=%4d dBm  %s\n",
+                  esLaNuestra ? "-> " : "   ",
+                  WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                  WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "abierta" : "cifrada");
   }
-  Serial.println();
+  if (!vistaRed) {
+    Serial.printf("\"%s\" no aparecio en el escaneo: fuera de alcance, "
+                  "o esta en 5 GHz y por eso el ESP32 no la ve.\n", WIFI_SSID);
+  }
+  WiFi.scanDelete();
 
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Sin WiFi. Revisa config.h y que la red sea de 2.4 GHz:");
-    Serial.println("el ESP32 no ve redes de 5 GHz.");
-    return;
+  // Reintenta indefinidamente en lugar de rendirse. Sin laptop ni monitor
+  // serie en la demo, un solo intento fallido (el hotspot que tarda un
+  // segundo de mas en estar listo, un roaming momentaneo) dejaria la placa
+  // sorda para siempre: sin esto, el unico arreglo seria un power-cycle a
+  // mano en mitad de la presentacion. Mientras reintenta, los motores ya
+  // estan en neutro (irANeutro corrio antes), asi que no hay riesgo en
+  // esperar.
+  bool conectado = false;
+  while (!conectado) {
+    Serial.printf("Conectando a \"%s\"", WIFI_SSID);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+    uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
+      delay(300);
+      Serial.print('.');
+    }
+    Serial.println();
+
+    if (WiFi.status() == WL_CONNECTED) {
+      conectado = true;
+    } else {
+      // El codigo distingue clave incorrecta (4, WL_CONNECT_FAILED) de que
+      // la placa nunca llego a intentarlo (1, WL_NO_SSID_AVAIL) o de un
+      // corte a mitad de camino (5/6). Sin esto, las tres causas se ven
+      // identicas.
+      Serial.printf("WiFi.status() = %d "
+                    "(0 idle, 1 sin SSID, 3 conectado, 4 clave incorrecta, "
+                    "5/6 desconectado). Reintentando...\n", WiFi.status());
+    }
   }
 
   Serial.print("Conectado. IP del ESP32: ");
