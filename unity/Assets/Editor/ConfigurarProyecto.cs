@@ -3,6 +3,8 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.XR;
 using UnityEngine.XR.ARFoundation;
 using Unity.XR.CoreUtils;
 
@@ -34,9 +36,8 @@ namespace PuenteLidar.EditorTools
             PlayerSettings.iOS.cameraUsageDescription =
                 "La cámara es necesaria para la sesión de realidad aumentada que lee el LiDAR.";
 
-            // ARKit exige 11 como mínimo; 14 es el piso real porque desde esa
-            // versión existe el permiso de red local que necesita el UDP.
-            PlayerSettings.iOS.targetOSVersionString = "14.0";
+            // ARKit exige 11 como mínimo; Unity 6 pide 15.0 (incluye permiso de red local).
+            PlayerSettings.iOS.targetOSVersionString = "15.0";
             PlayerSettings.iOS.targetDevice = iOSTargetDevice.iPhoneOnly;
             PlayerSettings.iOS.appleEnableAutomaticSigning = true;
             PlayerSettings.iOS.requiresFullScreen = true;
@@ -88,6 +89,21 @@ namespace PuenteLidar.EditorTools
             goCam.AddComponent<ARCameraBackground>();
             var oclusion = goCam.AddComponent<AROcclusionManager>();
 
+            // Sin TrackedPoseDriver la AR Camera no gira con el telefono y el
+            // cabeceo para compensar la banda metrica de altura siempre da 0.
+            var poseDriver = goCam.AddComponent<TrackedPoseDriver>();
+            var posAction = new InputAction("Position", InputActionType.Value, expectedControlType: "Vector3");
+            posAction.AddBinding("<XRHMD>/centerEyePosition");
+            posAction.AddBinding("<HandheldARInputDevice>/devicePosition");
+            var rotAction = new InputAction("Rotation", InputActionType.Value, expectedControlType: "Quaternion");
+            rotAction.AddBinding("<XRHMD>/centerEyeRotation");
+            rotAction.AddBinding("<HandheldARInputDevice>/deviceRotation");
+            poseDriver.positionInput = new InputActionProperty(posAction);
+            poseDriver.rotationInput = new InputActionProperty(rotAction);
+            poseDriver.trackingType = TrackedPoseDriver.TrackingType.RotationAndPosition;
+            poseDriver.updateType = TrackedPoseDriver.UpdateType.UpdateAndBeforeRender;
+            poseDriver.ignoreTrackingState = true;
+
             origin.Camera = cam;
             origin.CameraFloorOffsetObject = goOffset;
 
@@ -102,6 +118,7 @@ namespace PuenteLidar.EditorTools
             var so = new SerializedObject(puente);
             so.FindProperty("_occlusion").objectReferenceValue = oclusion;
             so.FindProperty("_session").objectReferenceValue = sesion;
+            so.FindProperty("_camara").objectReferenceValue = cam;
             so.ApplyModifiedPropertiesWithoutUndo();
 
             Directory.CreateDirectory("Assets/Scenes");

@@ -18,12 +18,13 @@ Ejemplos:
 
 import argparse
 import math
+import os
 import random
 import socket
 import sys
 import time
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import protocolo as P
 
 

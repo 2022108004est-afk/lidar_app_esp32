@@ -182,5 +182,14 @@ namespace PuenteLidar.EditorTools
             HabilitarArkit();
             GenerarXcode();
         }
+
+        /// <summary>Reconfigura iOS y escena, corre pruebas, habilita ARKit y genera Xcode.</summary>
+        public static void PrepararYGenerarXcode()
+        {
+            ConfigurarProyecto.ConfigurarTodo();
+            DepthZonesSelfTest.Ejecutar();
+            HabilitarArkit();
+            GenerarXcode();
+        }
     }
 }

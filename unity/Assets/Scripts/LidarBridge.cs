@@ -99,7 +99,8 @@ namespace PuenteLidar
                           $"modo={_occlusion.currentEnvironmentDepthMode}";
                 }
 
-                return xr + " · " + ses + " · " + occ;
+                return xr + " · " + ses + " · " + occ +
+                       $" · pitch={CabeceoRad() * Mathf.Rad2Deg:0.0}°";
             }
         }
         public bool TieneEstado => _link != null && _link.TieneEstado;
@@ -298,11 +299,24 @@ namespace PuenteLidar
                         return false;
                     }
 
-                    AnchoDepth = w;
-                    AltoDepth = h;
+                    // ARKit entrega la profundidad en orientacion nativa del
+                    // sensor (horizontal, w > h) aunque la app corra en
+                    // vertical. Rotarla al copiar alinea los 6 sectores con
+                    // izquierda->derecha y la banda de altura con arriba->abajo.
+                    int rot = w > h ? RotacionPantallaGrados() : 0;
+                    if (rot == 90 || rot == 270)
+                    {
+                        AnchoDepth = h;
+                        AltoDepth = w;
+                    }
+                    else
+                    {
+                        AnchoDepth = w;
+                        AltoDepth = h;
+                    }
 
-                    CopiarFloats(imgDepth.GetPlane(0), w, h, ref _depth);
-                    CopiarBytes(imgConf.GetPlane(0), w, h, ref _conf);
+                    CopiarFloats(imgDepth.GetPlane(0), w, h, rot, ref _depth);
+                    CopiarBytes(imgConf.GetPlane(0), w, h, rot, ref _conf);
                     UltimoError = "";
                     return true;
                 }
@@ -321,8 +335,24 @@ namespace PuenteLidar
         /// </summary>
         float CabeceoRad()
         {
-            Vector3 adelante = transform.forward;
+            var cam = _camara != null ? _camara : Camera.main;
+            Vector3 adelante = cam != null ? cam.transform.forward : transform.forward;
             return Mathf.Asin(Mathf.Clamp(adelante.y, -1f, 1f));
+        }
+
+        /// <summary>
+        /// Rotacion horaria en grados para pasar el buffer nativo del sensor
+        /// trasero de ARKit (LandscapeLeft) a la orientacion actual de pantalla.
+        /// </summary>
+        static int RotacionPantallaGrados()
+        {
+            switch (Screen.orientation)
+            {
+                case ScreenOrientation.Portrait:           return 90;
+                case ScreenOrientation.LandscapeRight:     return 180;
+                case ScreenOrientation.PortraitUpsideDown: return 270;
+                default:                                   return 0;
+            }
         }
 
         /// <summary>
@@ -337,7 +367,7 @@ namespace PuenteLidar
             return grados * Mathf.Deg2Rad;
         }
 
-        static void CopiarFloats(XRCpuImage.Plane plano, int w, int h, ref float[] dst)
+        static void CopiarFloats(XRCpuImage.Plane plano, int w, int h, int rotGrados, ref float[] dst)
         {
             int n = w * h;
             if (dst.Length < n) dst = new float[n];
@@ -345,14 +375,48 @@ namespace PuenteLidar
             var src = plano.data.Reinterpret<float>(1);
             int stride = plano.rowStride / sizeof(float);
 
-            for (int y = 0; y < h; y++)
+            if (rotGrados == 90)
             {
-                int so = y * stride, dof = y * w;
-                for (int x = 0; x < w; x++) dst[dof + x] = src[so + x];
+                // 90° horario: dst(dw=h, dh=w), dst[dy*h + dx] = src[(h-1-dx)*stride + dy]
+                for (int dy = 0; dy < w; dy++)
+                {
+                    int dof = dy * h;
+                    for (int dx = 0; dx < h; dx++)
+                        dst[dof + dx] = src[(h - 1 - dx) * stride + dy];
+                }
+            }
+            else if (rotGrados == 270)
+            {
+                // 90° antihorario: dst(dw=h, dh=w), dst[dy*h + dx] = src[dx*stride + (w-1-dy)]
+                for (int dy = 0; dy < w; dy++)
+                {
+                    int dof = dy * h;
+                    int sx = w - 1 - dy;
+                    for (int dx = 0; dx < h; dx++)
+                        dst[dof + dx] = src[dx * stride + sx];
+                }
+            }
+            else if (rotGrados == 180)
+            {
+                for (int dy = 0; dy < h; dy++)
+                {
+                    int so = (h - 1 - dy) * stride;
+                    int dof = dy * w;
+                    for (int dx = 0; dx < w; dx++)
+                        dst[dof + dx] = src[so + (w - 1 - dx)];
+                }
+            }
+            else
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    int so = y * stride, dof = y * w;
+                    for (int x = 0; x < w; x++) dst[dof + x] = src[so + x];
+                }
             }
         }
 
-        static void CopiarBytes(XRCpuImage.Plane plano, int w, int h, ref byte[] dst)
+        static void CopiarBytes(XRCpuImage.Plane plano, int w, int h, int rotGrados, ref byte[] dst)
         {
             int n = w * h;
             if (dst.Length < n) dst = new byte[n];
@@ -360,10 +424,42 @@ namespace PuenteLidar
             var src = plano.data;
             int stride = plano.rowStride;
 
-            for (int y = 0; y < h; y++)
+            if (rotGrados == 90)
             {
-                int so = y * stride, dof = y * w;
-                for (int x = 0; x < w; x++) dst[dof + x] = src[so + x];
+                for (int dy = 0; dy < w; dy++)
+                {
+                    int dof = dy * h;
+                    for (int dx = 0; dx < h; dx++)
+                        dst[dof + dx] = src[(h - 1 - dx) * stride + dy];
+                }
+            }
+            else if (rotGrados == 270)
+            {
+                for (int dy = 0; dy < w; dy++)
+                {
+                    int dof = dy * h;
+                    int sx = w - 1 - dy;
+                    for (int dx = 0; dx < h; dx++)
+                        dst[dof + dx] = src[dx * stride + sx];
+                }
+            }
+            else if (rotGrados == 180)
+            {
+                for (int dy = 0; dy < h; dy++)
+                {
+                    int so = (h - 1 - dy) * stride;
+                    int dof = dy * w;
+                    for (int dx = 0; dx < w; dx++)
+                        dst[dof + dx] = src[so + (w - 1 - dx)];
+                }
+            }
+            else
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    int so = y * stride, dof = y * w;
+                    for (int x = 0; x < w; x++) dst[dof + x] = src[so + x];
+                }
             }
         }
     }

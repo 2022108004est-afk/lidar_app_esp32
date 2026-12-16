@@ -23,7 +23,7 @@ on:
       tag:
         description: 'Tag del release con puente-xcode.tar.gz'
         required: true
-        default: xcode-5
+        default: xcode-1
       runner:
         description: 'Imagen de macOS. Las arm64 sufren congestion; macos-13 es Intel, otra cola.'
         required: false

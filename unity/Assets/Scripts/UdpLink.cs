@@ -57,7 +57,11 @@ namespace PuenteLidar
         {
             RecibirTodo(ahora);
 
-            if (_esp32 == null && ahora - _ultimaSonda >= 1.0)
+            bool necesitaSonda = _esp32 == null
+                ? (ahora - _ultimaSonda >= 1.0)
+                : (SegundosDesdeEstado(ahora) >= 5.0 && ahora - _ultimaSonda >= 2.0);
+
+            if (necesitaSonda)
             {
                 _ultimaSonda = ahora;
                 EnviarSonda();
@@ -133,27 +137,41 @@ namespace PuenteLidar
 
         static IEnumerable<IPAddress> DireccionesDifusionLocal()
         {
-            foreach (var iface in NetworkInterface.GetAllNetworkInterfaces())
+            NetworkInterface[] interfaces;
+            try { interfaces = NetworkInterface.GetAllNetworkInterfaces(); }
+            catch (Exception) { yield break; }
+
+            foreach (var iface in interfaces)
             {
                 if (iface.OperationalStatus != OperationalStatus.Up) continue;
                 if (iface.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
 
                 UnicastIPAddressInformation[] direcciones;
                 try { direcciones = iface.GetIPProperties().UnicastAddresses.ToArray(); }
-                catch (NetworkInformationException) { continue; }
+                catch (Exception) { continue; }
 
                 foreach (var ua in direcciones)
                 {
-                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                    if (ua.IPv4Mask == null) continue;
+                    IPAddress difusionIp = null;
+                    try
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        if (ua.IPv4Mask == null) continue;
 
-                    byte[] ip   = ua.Address.GetAddressBytes();
-                    byte[] mask = ua.IPv4Mask.GetAddressBytes();
-                    if (mask[0] == 0 && mask[1] == 0 && mask[2] == 0 && mask[3] == 0) continue;
+                        byte[] ip   = ua.Address.GetAddressBytes();
+                        byte[] mask = ua.IPv4Mask.GetAddressBytes();
+                        if (mask[0] == 0 && mask[1] == 0 && mask[2] == 0 && mask[3] == 0) continue;
 
-                    byte[] difusion = new byte[4];
-                    for (int i = 0; i < 4; i++) difusion[i] = (byte)(ip[i] | ~mask[i]);
-                    yield return new IPAddress(difusion);
+                        byte[] difusion = new byte[4];
+                        for (int i = 0; i < 4; i++) difusion[i] = (byte)(ip[i] | ~mask[i]);
+                        difusionIp = new IPAddress(difusion);
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    yield return difusionIp;
                 }
             }
         }

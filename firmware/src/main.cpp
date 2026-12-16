@@ -61,11 +61,14 @@ enum Estado : uint8_t {
 // INTENSIDAD y nada mas. El protocolo y la app no se enteran.
 // ===========================================================================
 
-// Pines del diseno de placa del companero (ver docs/placa.md): elige
-// GPIO32/33/25/26/27/14, todos ADC1/DAC sin rol de arranque, lejos de los
-// pines de PSRAM (16/17) que usaba la version anterior de este firmware.
+// Pines por placa: en ESP32 clasico (WROOM) se usan GPIO32/33/25/26/27/14;
+// en ESP32-C3 esos GPIO no existen (solo 0..21), asi que usa un respaldo valido.
 #ifndef PIN_MOTORES
-  #define PIN_MOTORES { 32, 33, 25, 26, 27, 14 }
+  #ifdef CONFIG_IDF_TARGET_ESP32C3
+    #define PIN_MOTORES { 0, 1, 2, 3, 4, 5 }
+  #else
+    #define PIN_MOTORES { 32, 33, 25, 26, 27, 14 }
+  #endif
 #endif
 
 static const uint8_t PIN_MOTOR[N_MOTORES] = PIN_MOTORES;
@@ -117,6 +120,7 @@ static const Patron PATRON[NIV_MAX + 1] = {
 
 static uint8_t  nivel[N_MOTORES];        // lo ultimo que pidio el telefono
 static bool     motorEncendido[N_MOTORES];
+static uint8_t  motorDuty[N_MOTORES];
 static uint32_t motorUltimoMs[N_MOTORES];
 
 // LED de la placa como resumen del arco: muestra el nivel mas urgente de los
@@ -138,11 +142,16 @@ static uint32_t motorUltimoMs[N_MOTORES];
 #endif
 
 static bool     ledEncendido = false;
+static uint8_t  ledDuty      = 0;
 static uint32_t ledUltimoMs  = 0;
 
-static void escribirLedInterno(uint8_t duty) { ledcWrite(PIN_LED_INTERNO, duty); }
+static void escribirLedInterno(uint8_t duty) {
+  ledDuty = duty;
+  ledcWrite(PIN_LED_INTERNO, duty);
+}
 
 static void escribirMotor(uint8_t i, uint8_t duty) {
+  motorDuty[i] = duty;
   ledcWrite(PIN_MOTOR[i], duty);
 }
 
@@ -199,9 +208,10 @@ static void actualizarMotores() {
     }
 
     if (p.offMs == 0) {                      // continuo
-      if (!motorEncendido[i]) {
+      uint8_t objetivo = INTENSIDAD[nv];
+      if (!motorEncendido[i] || motorDuty[i] != objetivo) {
         motorEncendido[i] = true;
-        escribirMotor(i, INTENSIDAD[nv]);
+        escribirMotor(i, objetivo);
       }
       continue;
     }
@@ -221,7 +231,11 @@ static void actualizarMotores() {
   if (nr == NIV_APAGADO) {
     if (ledEncendido) { ledEncendido = false; escribirLedInterno(0); }
   } else if (pl.offMs == 0) {
-    if (!ledEncendido) { ledEncendido = true; escribirLedInterno(INTENSIDAD[nr]); }
+    uint8_t objetivo = INTENSIDAD[nr];
+    if (!ledEncendido || ledDuty != objetivo) {
+      ledEncendido = true;
+      escribirLedInterno(objetivo);
+    }
   } else {
     uint16_t espera = ledEncendido ? pl.onMs : pl.offMs;
     if (ahora - ledUltimoMs >= espera) {
@@ -240,8 +254,8 @@ static void actualizarMotores() {
 // que si bloquea, y puede: ya no hay nada que atender.
 static void patronDeFallo() {
   for (uint8_t r = 0; r < 3; r++) {
-    for (uint8_t i = 0; i < N_MOTORES; i++) escribirMotor(i, 255);
-    escribirLedInterno(255);
+    for (uint8_t i = 0; i < N_MOTORES; i++) escribirMotor(i, MOTOR_PWM_MAX);
+    escribirLedInterno(MOTOR_PWM_MAX);
     delay(90);
     for (uint8_t i = 0; i < N_MOTORES; i++) escribirMotor(i, 0);
     escribirLedInterno(0);

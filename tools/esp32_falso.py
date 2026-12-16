@@ -10,11 +10,12 @@ real cuando algo no cuadra.
 """
 
 import argparse
+import os
 import socket
 import sys
 import time
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import protocolo as P
 
 TIMEOUT_FAILSAFE = 0.300  # igual que TIMEOUT_FAILSAFE_MS en el firmware
@@ -67,6 +68,9 @@ def main():
                     else:
                         seq, banderas_rx, niveles_rx = paquete
                         aceptar = True
+
+                        if en_failsafe:
+                            ultimo_seq = None
 
                         if ultimo_seq is not None:
                             d = P.delta_seq(seq, ultimo_seq)
